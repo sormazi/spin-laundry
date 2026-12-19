@@ -398,6 +398,12 @@ serial_is_ours() {
   fi
   local avd_name
   avd_name="$("$adb" -s "$serial" emu avd name 2>/dev/null | tr -d '\r' | awk 'NF && $0 != "OK" { print; exit }' || true)"
+  if [ "$avd_name" != "$AVD_NAME" ]; then
+    avd_name="$("$adb" -s "$serial" shell getprop ro.kernel.qemu.avd_name 2>/dev/null | tr -d '\r' || true)"
+  fi
+  if [ "$avd_name" != "$AVD_NAME" ]; then
+    avd_name="$("$adb" -s "$serial" shell getprop ro.boot.qemu.avd_name 2>/dev/null | tr -d '\r' || true)"
+  fi
   [ "$avd_name" = "$AVD_NAME" ]
 }
 
