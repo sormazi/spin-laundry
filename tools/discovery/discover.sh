@@ -262,7 +262,10 @@ ask_yes_no() {
   else
     printf '%s [Y/n]: ' "$prompt"
   fi
-  read -r reply || true
+  # Always consume exactly one line, even if stdin is a closed pipe, so the
+  # prompt never hangs in scripted/interrupted sessions.
+  reply=""
+  IFS= read -r reply <&0 || true
   case "$(printf '%s' "$reply" | tr '[:upper:]' '[:lower:]')" in
     y|yes) return 0 ;;
     "") [ "$default_no" = "0" ] && return 0 || return 1 ;;
@@ -383,8 +386,23 @@ emulator_running() {
   [ "$state" = "device" ]
 }
 
-# Find the emulator serial we own: prefer the configured AVD, then any running
-# emulator when resuming (never a physical device).
+# True only for the emulator AVD this toolkit manages (or an explicit
+# ANDROID_SERIAL chosen by the user). This guarantees we never touch another
+# emulator that happened to be running before discovery started.
+serial_is_ours() {
+  local adb="$1"
+  local serial="$2"
+  [ -n "$serial" ] || return 1
+  if [ -n "${ANDROID_SERIAL:-}" ] && [ "$serial" = "$ANDROID_SERIAL" ]; then
+    return 0
+  fi
+  local avd_name
+  avd_name="$("$adb" -s "$serial" emu avd name 2>/dev/null | tr -d '\r' | awk 'NF && $0 != "OK" { print; exit }' || true)"
+  [ "$avd_name" = "$AVD_NAME" ]
+}
+
+# Find the emulator serial we own: only the spin-discovery AVD (or an explicit
+# ANDROID_SERIAL); never a physical device or an unrelated running emulator.
 detect_serial() {
   local adb="$1"
   local serial=""
@@ -397,16 +415,27 @@ detect_serial() {
   if [ -n "$configured" ]; then
     local st
     st="$("$adb" -s "$configured" get-state 2>/dev/null || true)"
-    if [ "$st" = "device" ]; then
+    if [ "$st" = "device" ] && serial_is_ours "$adb" "$configured"; then
       echo "$configured"
       return 0
     fi
   fi
-  serial="$("$adb" devices 2>/dev/null | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1; exit }')"
-  if [ -z "$serial" ]; then
-    serial="$("$adb" devices 2>/dev/null | awk 'NR > 1 && $2 ~ /offline|unauthorized/ && $1 ~ /^emulator-/ { print $1; exit }')"
-  fi
-  echo "$serial"
+  local candidate
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    if serial_is_ours "$adb" "$candidate"; then
+      echo "$candidate"
+      return 0
+    fi
+  done < <("$adb" devices 2>/dev/null | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1 }')
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    if serial_is_ours "$adb" "$candidate"; then
+      echo "$candidate"
+      return 0
+    fi
+  done < <("$adb" devices 2>/dev/null | awk 'NR > 1 && $2 ~ /offline|unauthorized/ && $1 ~ /^emulator-/ { print $1 }')
+  echo ""
 }
 
 # --- stages -------------------------------------------------------------------
@@ -673,6 +702,9 @@ stage_boot() {
   fi
   local log_file="$CAPTURE_DIR/emulator.log"
   mkdir -p "$CAPTURE_DIR"
+  if "$ADB" devices 2>/dev/null | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { found=1 } END { exit !found }'; then
+    info "An unrelated emulator is already running; leaving it untouched and starting '${AVD_NAME}'."
+  fi
   info "Starting emulator '${AVD_NAME}' in a visible window (log: ${log_file})..."
   "$EMULATOR" -avd "$AVD_NAME" -writable-system -no-snapshot-load -netdelay none -netspeed full >"$log_file" 2>&1 &
   local boot_pid=$!
@@ -948,7 +980,12 @@ stage_explore() {
   fi
   ADB="$(state get adb_path "$ADB" 2>/dev/null || echo "$ADB")"
   SERIAL="$(detect_serial "$ADB")"
-  ensure_capture_alive || warn "mitmdump is not running; the crawler will still explore."
+  ensure_capture_alive >/dev/null 2>&1 || true
+  if [ "$CAPTURE_ACTIVE" -ne 1 ]; then
+    warn "mitmdump is not running; skipping the automated crawler (no capture would be recorded)."
+    stage_skip explore "capture inactive"
+    return 0
+  fi
   local package
   package="$(state get vendor_package --default "" 2>/dev/null || true)"
   local -a crawl_args=(
@@ -1007,7 +1044,12 @@ stage_monitor() {
   local passes
   passes="$(monitor_pass_count "$MONITOR_MINUTES")"
   local i=1
-  ensure_capture_alive || warn "mitmdump is not running; monitor passes will still run."
+  ensure_capture_alive >/dev/null 2>&1 || true
+  if [ "$CAPTURE_ACTIVE" -ne 1 ]; then
+    warn "mitmdump is not running; skipping monitor passes."
+    stage_skip monitor "capture inactive"
+    return 0
+  fi
   ADB="$(state get adb_path "$ADB" 2>/dev/null || echo "$ADB")"
   SERIAL="$(detect_serial "$ADB")"
   local package
@@ -1506,6 +1548,7 @@ for stage in "${STAGES[@]}"; do
   if ! run_stage "$stage"; then
     RESUME_HINT="$stage"
     record_outcome "$stage" failed
+    break
   else
     if [ "$(stage_status "$stage")" = "not-run" ]; then
       record_outcome "$stage" ok
