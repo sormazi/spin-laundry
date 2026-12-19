@@ -1,0 +1,54 @@
+{
+  "_comment": "PLACEHOLDER fixture for the undiscovered vendor API. Used only by mapHerculesResponse unit tests. Replace with a redacted real capture before finishing HerculesSource.",
+  "machines": [
+    {
+      "id": "ext-machine-available",
+      "location_id": "ext-loc-1",
+      "status": "available"
+    },
+    {
+      "id": "ext-machine-busy",
+      "location_id": "ext-loc-1",
+      "status": "in_use",
+      "last_vend_at": "2025-03-10T17:45:00.000Z",
+      "cycle_minutes": 35
+    },
+    {
+      "id": "ext-machine-busy-with-end",
+      "location_id": "ext-loc-1",
+      "status": "in_use",
+      "estimated_end_at": "2025-03-10T18:10:00.000Z"
+    },
+    {
+      "id": "ext-machine-out",
+      "location_id": "ext-loc-1",
+      "status": "out_of_order"
+    },
+    {
+      "id": "ext-machine-vend-ended",
+      "location_id": "ext-loc-2",
+      "status": null,
+      "last_vend_at": "2025-03-10T17:00:00.000Z",
+      "cycle_minutes": 45
+    },
+    {
+      "id": "ext-machine-vend-running",
+      "location_id": "ext-loc-2",
+      "last_vend_at": "2025-03-10T17:50:00.000Z"
+    },
+    {
+      "id": "ext-machine-mystery",
+      "location_id": "ext-loc-2",
+      "status": "mystery_state"
+    },
+    {
+      "id": "ext-machine-no-info",
+      "location_id": "ext-loc-2"
+    },
+    {
+      "id": "ext-machine-unmapped",
+      "location_id": "ext-loc-2",
+      "status": "available"
+    }
+  ]
+}
