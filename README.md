@@ -49,6 +49,8 @@ values are treated as unset.
 | `npm run seed:validate` | Validates `apps/server/seed/locations.json` against the zod schema. |
 | `npm run seed:reset` | Wipes buildings/rooms/machines (and machine-scoped data) and reseeds from `locations.json`. |
 | `npm run test:discovery` | Runs the Python discovery-toolkit tests (uses `tools/discovery/.venv` if present, else `python3 -m pytest`). |
+| `npm run discover` | Guided, resumable discovery on an Android emulator (`tools/discovery/discover.sh`). See its README; safe to re-run with `--resume` / `--from <stage>`. |
+| `npm run e2e` | Builds everything, starts the production server with a temp DB and simulated data, and runs the Playwright phone-sized UI test (saves screenshots to `docs/screenshots/`). |
 
 ## How status works (short version)
 
@@ -130,8 +132,20 @@ for the schema, an example, and how `external_id` maps machines to the vendor.
 `tools/discovery/` is a self-contained macOS + Android-emulator workflow for
 learning the real vendor API shape (redacted capture → `SUMMARY.md`, plus a
 jadx static-analysis fallback) so `mapHerculesResponse` can be completed. It is
-never run by Spin and captures are gitignored. Start with
-[`tools/discovery/README.md`](tools/discovery/README.md).
+never run by Spin and captures are gitignored. Run the guided flow with:
+
+```bash
+npm run discover
+```
+
+Everything is automated except two human moments: signing in to the vendor app
+in the emulator window, and reviewing `SUMMARY.md` before typing `share`.
+Read-only research on your own account; never pays, adds funds, starts machines,
+changes account settings, or logs out; **no certificate-pinning bypass of any
+kind** (no Frida, no objection, no APK patching/repackaging) — if pinning blocks
+capture it falls back to static analysis and says so in `SUMMARY.md`. See
+[`tools/discovery/README.md`](tools/discovery/README.md) for safety rules,
+stages, flags, and troubleshooting.
 
 ## Project layout
 

@@ -33,7 +33,19 @@ What is in place:
 
 ## Self-audit (honest)
 
-### Definition of done — checklist
+### Definition of done — discovery automation round
+
+| # | Item | Result | Evidence / caveats |
+| --- | --- | --- | --- |
+| 1 | `npm test` and discovery pytest pass (incl. new crawler / summarize-diff / secret-scan tests) | Pass | `npm test`: 42 `@spin/shared` + 65 `@spin/server` Vitest tests. Discovery: 95 pytest tests (40 prior + 55 new: crawler safety/allow/deny/loop/dry-run, summarize multi-pass diff, pinning, state, share, APK tools). **Caveat:** crawler tests use saved uiautomator XML dumps and a mocked uiautomator2 device; no real vendor UI was exercised. |
+| 2 | `shellcheck` passes on every `.sh` in `tools/discovery/` | Pass | `shellcheck tools/discovery/*.sh` → clean (includes new `discover.sh`, `install_cert.sh`, `pull_apk_from_phone.sh`; the prior SC2337 in `setup_emulator.sh` was fixed). Scripts are bash 3.2-compatible (macOS default). |
+| 3 | `npm run discover -- --help` prints stages and flags | Pass | Lists all 12 stages, all flags (`--resume`, `--from`, `--dry-run`, `--monitor-minutes`, `--no-monitor`, `--skip-crawl`, fixtures, `--no-push`, `--port`, `--avd-name`) and env overrides. |
+| 4 | `npm run discover -- --from summarize` succeeds on a fake multi-pass fixture where a field changes between passes, and the field appears under "Fields that changed between monitor passes" | Pass | Ran the exact command `npm run discover -- --from summarize` with no capture present: since there is no live capture it prints a warning and falls back to the bundled **synthetic** `fixtures/fake_capture_multipass.jsonl` + `.meta.json` (the same fixture is also selectable explicitly with `--fixture-capture` / `--fixture-meta`). Exit 0; `captures/SUMMARY.md` header shows run mode, pinning verdict, **Monitor passes: 3**; the section lists `machines[].status`, `machines[].estimatedEndAt`, `status`, `statusUpdatedAt` etc. with value types and change counts (1 of 2 transitions), flagged as likely status/time fields. **Caveat:** with a real `captures/capture.jsonl` present the command summarizes that real capture instead; the synthetic fallback is flagged as non-shareable (typing `share` is refused). In a non-interactive shell the review stage does not share and teardown leaves the emulator alone. |
+| 5 | Crawler `--dry-run` works against fixture dumps | Pass | `python3 tools/discovery/crawl.py --dry-run --fixture-dir tools/discovery/fixtures/ui --out-dir /tmp/crawl-test` exits 0, prints every would-tap (`Founders Hall`, `Harbor Annex`) and makes zero taps; the mocked-device test asserts no `click`/`swipe`/`press` calls. Deny list blocks `Pay $2.25`, `Start machine`, `Add funds`, dialogs titled `Start machine?` / `Add funds to wallet`; text fields are never candidates; loop detection skips already-tapped selectors and re-navigates via the recorded path. |
+| 6 | `npm run e2e` passes and screenshots exist | Pass | `npm run e2e` builds everything, starts the production server with a temp SQLite DB and `STATUS_SOURCES=simulated,report`, drives Chromium (390×844): Home → building/room → room view → machine sheet. Asserts every card has state text + `W1` shows `In use` and a `MM:SS left` countdown; sheet shows `In use`, `${n}:${n} left`, and the pay link. Wrote `docs/screenshots/home.png`, `room.png`, `machine-sheet.png` (390×844 PNGs, committed). Playwright came from `@playwright/test@1.66.1`; `npx playwright install chromium` was run on this machine. **Caveat:** the countdown is made deterministic by posting a `started` report to `waverly-garden-w1` via the API in the test. |
+| 7 | Did NOT install the vendor app or run a real capture | Pass | No vendor app installed, no real mitmproxy capture, no changes to the pre-existing `emulator-5584`. Preflight/AVD/boot/cert/capture were validated statically (`bash -n`, shellcheck, mocks, pytest). **Caveat:** an earlier `--from` test run briefly invoked `adb` cleanup only after `CAPTURE_ACTIVE` was gated; the fix ensured teardown never clears the proxy on an emulator the run did not start (`capture_started` must match the run tag and fixture mode is excluded). |
+
+### Definition of done — checklist (build round)
 
 | # | Item | Result | Evidence / caveats |
 | --- | --- | --- | --- |
@@ -48,6 +60,46 @@ What is in place:
 
 ### Skipped, stubbed, simplified, different, or suspected broken
 
+- **Unverified on real hardware — discovery automation.** `npm run discover`
+  was exercised end to end only on the bundled fake multi-pass fixture
+  (`--from summarize`), fixture-driven crawler runs, and unit tests. The real
+  emulator stages (`avd`, `boot`, `cert` tmpfs overlay, `login`, `capture`,
+  `explore`, `monitor`) and the pinning static fallback (`jadx`) were
+  shell-checked/static-checked but not run against the vendor app or a real
+  AVD because the brief forbids installing the vendor app or running a real
+  capture. Preflight on this machine found: Android SDK at
+  `~/Library/Android/sdk` with cmdline-tools/platform-tools/platform-35 only
+  (no `emulator` binary or system image), mitmproxy and jadx missing → those
+  stages will prompt for `sdkmanager`, `brew install mitmproxy`, `brew install
+  jadx` on first run.
+- **Heuristic — crawler allow/deny lists.** `crawl.py` uses word-boundary
+  denylist phrases (`pay`, `start`, `confirm`, ...) and keyword allowlist; a
+  vendor UI label phrased unusually could be missed (it would then not be
+  tapped) or a harmless label containing a deny word would be skipped. Dialogs
+  with a deny phrase are always backed out of. Screen identity is
+  package+hash(sorted texts, resource-ids); a screen that only changes
+  whitespace will not be distinguished.
+- **Heuristic — pinning verdict.** `pinning.py` treats TLS failures with no
+  decrypted response for that host as "pinning likely" and parses common
+  mitmdump log lines; it cannot prove pinning vs. a misconfigured proxy/CA, and
+  some mitmproxy versions may not expose the SNI in `tls_failed_client` (the
+  log fallback covers that). No bypass is attempted by design.
+- **Simplified — static fallback.** `jadx -d` runs on every APK in
+  `tools/discovery/apk/` during the static fallback; if jadx fails for one
+  split the summary still records the pinning verdict. The `grep_endpoints.sh`
+  output is heuristic and noisy.
+- **Simplified — monitor passes.** `monitor_pass_count` uses
+  `ceil(minutes/5)` passes after explore; the explore stage runs the crawler
+  with `--monitor-passes N` and `--monitor-interval 300`, and the separate
+  `monitor` stage only runs if explore did not complete the passes (it is a
+  safety net for `--skip-crawl`/custom paths and sleeps 300 s between passes).
+  When resuming into explore/monitor, `discover.sh` restarts `mitmdump` and
+  appends to the same capture file rather than starting a second session.
+- **Different — `install_cert.sh` vs. `setup_emulator.sh`.** The new cert
+  stage uses a tmpfs overlay (`mount -t tmpfs` + snapshot/restore of the
+  original cacerts dir), so it does not need `adb remount`/`-writable-system`;
+  the legacy `setup_emulator.sh` (adb remount path) is kept for manual use. The
+  overlay is lost on reboot and is re-applied every run.
 - **Stubbed — Hercules network integration.** `HerculesSource.fetchObservations`
   never makes a network call. It logs once if env config is missing (returns
   `[]`), logs once if configured but undiscovered (returns `[]`), and has
@@ -116,6 +168,58 @@ What is in place:
   queues, busy-times charts, native apps, admin dashboards, sensors, multiple
   universities. No load/performance testing, no CI config, no Docker/deploy
   configuration, and no real NYU hall seed data were added.
+
+## Discovery automation
+
+`npm run discover` (wrapper for `tools/discovery/discover.sh`) replaces the
+manual multi-step workflow with one guided, idempotent, resumable command. See
+`tools/discovery/README.md` for the full stage list, flags, troubleshooting, and
+individual tools.
+
+- **Stages** (progress in `tools/discovery/.state/`, gitignored): `preflight`
+  (checks macOS/arch/Homebrew/Android SDK/mitmproxy/jadx/venv; prints exact
+  install commands and asks before running), `avd` (creates `spin-discovery`
+  from Android 13 / API 33 Google APIs, matching arch), `boot` (visible window,
+  waits for `sys.boot_completed`), `cert` (`install_cert.sh`: `adb root` + tmpfs
+  overlay on `/system/etc/security/cacerts`, preserves existing certs/perms/
+  labels, re-applied each run), `apk` (already installed → `APK_PATH` /
+  `tools/discovery/apk/` → `pull_apk_from_phone.sh`; supports APK, split APKs,
+  `.xapk`, `.apks`), `login` (human checkpoint 1), `capture` (`mitmdump` +
+  `log_endpoints.py`, emulator proxy `10.0.2.2:8080`, trap always clears proxy
+  and stops mitmdump), `explore` (`crawl.py` ~5 min), `monitor` (passes every
+  5 min, default 30 min, `--monitor-minutes` / `--no-monitor`),
+  `summarize` (pinning check → static fallback if likely: `jadx -d` into
+  gitignored `decompiled/` + `grep_endpoints.sh` → `captures/STATIC_ENDPOINTS.md`;
+  `SUMMARY.md` header + **Fields that changed between monitor passes** + secret
+  self-scan), `review` (human checkpoint 2: open in `$EDITOR`/`less`, type
+  `share`; `share_summary.py` re-scans, copies only `SUMMARY.md` /
+  `STATIC_ENDPOINTS.md` to `docs/discovery/<date>/`, commits on
+  `discovery/summary-<date-time>` via git plumbing, pushes), `teardown` (clears
+  proxy, stops mitmdump, asks about shutting the emulator down — default leave
+  running — prints final report).
+- **Resume/restart:** `--resume` skips completed stages; `--from <stage>`
+  restarts from a stage (clears later completions). Unknown stage exits 2.
+- **Flags:** `--help`, `--dry-run`, `--monitor-minutes N`, `--no-monitor`,
+  `--skip-crawl`, `--no-push`, `--port N`, `--avd-name NAME`, `--stage-help`,
+  `--fixture-capture PATH`, `--fixture-meta PATH` (testing).
+- **Safety enforced in code:** single-session lock directory
+  (`.state/.lock`, second concurrent run exits 3); monitor interval clamped to
+  ≥ 300 s; no pinning bypass (no Frida/objection/patching); payment-like routes
+  skipped by the addon; crawler never taps deny phrases, never types into text
+  fields, backs out of deny dialogs, dry-run makes no taps; share only ever adds
+  `docs/discovery/<date>/{SUMMARY,STATIC_ENDPOINTS}.md` via a temp git index
+  (never stages captures/APKs/screenshots/decompiled source) and re-runs the
+  secret scan, refusing on any hit.
+- **New testing fixtures:** `fixtures/fake_capture_multipass.jsonl` +
+  `.meta.json` (three passes, 7 changed fields across 2 endpoints, raw values
+  absent from the diff section), `fixtures/ui/*.xml` + `manifest.json`
+  (`home`, `room`, `machine`, `details`, `dialog_pay`, `dialog_pay_title`,
+  `room_dialog`).
+- **E2E:** `npm run e2e` (Playwright 1.66.1, Chromium) builds the app, starts
+  the production server with a temporary DB and `STATUS_SOURCES=simulated,report`,
+  verifies Home → building/room → room view → machine sheet (state text +
+  countdown), and saves 390×844 screenshots to `docs/screenshots/` (`home.png`,
+  `room.png`, `machine-sheet.png`).
 
 ## Hercules integration takeover checklist
 
@@ -285,6 +389,68 @@ Ambiguities resolved during the build (change any of these if you disagree):
   is imported as a namespace in ESM; PWA uses `vite-plugin-pwa` injectManifest
   with a custom `src/sw.ts`. Root `npm run test:discovery` prefers
   `tools/discovery/.venv/bin/python` when it exists.
+
+### Discovery automation decisions
+
+- **API 33 pinned deliberately.** The AVD uses Android 13 (API 33) Google APIs
+  (`system-images;android-33;google_apis;<abi>`) because Android 14+ moved CA
+  certificates into APEX; the tmpfs overlay over
+  `/system/etc/security/cacerts` is simplest and most reliable on API 33.
+  Google APIs (not Google Play) is required for `adb root`.
+- **Cert via tmpfs overlay.** `install_cert.sh` mounts a tmpfs over
+  `/system/etc/security/cacerts`, snapshots/restores original certs with
+  `cp -rpa`, pushes `<subject_hash_old>.0` (mode 644, root:root,
+  `restorecon`), and verifies the hash file exists in the overlay. Nothing
+  persists across reboots, so it runs every session. `setup_emulator.sh`
+  (adb remount path) remains as the legacy manual helper.
+- **APK source preference.** Already-installed vendor package (heuristic names:
+  hercules/laundry/spin/wash/...) → `APK_PATH` or `tools/discovery/apk/`
+  (single `.apk`, split APKs via `install-multiple -r`, `.xapk`/`.apks`
+  extracted), → `pull_apk_from_phone.sh` (preferred when empty; confirms the
+  package against keyword guesses, pulls every `pm path` split). APK files are
+  never patched, repackaged, or committed.
+- **Pinning verdict and static fallback.** The addon records client TLS
+  handshake failures in `*.tls.jsonl`; `pinning.py` also parses mitmdump log
+  lines. Verdict is `pinning_likely` when there are TLS failures and zero
+  decrypted responses (overall, or for a host with no decrypted response),
+  `no_pinning` otherwise, `no_traffic` with neither. On `pinning_likely`,
+  `discover.sh` runs `jadx -d` into `tools/discovery/decompiled/` (gitignored),
+  `grep_endpoints.sh` → `captures/STATIC_ENDPOINTS.md`, and summarizes in
+  static mode (`--allow-empty` permits zero live records). No bypass is ever
+  attempted.
+- **Monitor diff semantics.** `summarize.py --meta meta.json` reads `explore`
+  + `monitor_passes` (or a `passes` list); each JSON response field path is
+  compared across passes, counting transitions where its set of values differs.
+  Only value *types*, change counts, pass counts, and a `likely_status_time`
+  flag are rendered — never raw values. Status/time field names are matched by
+  token (status/state/available/remaining/eta/time/updated/start/end/finish/...).
+  A header always shows Run mode, Pinning verdict, Monitor passes.
+- **Monitor cadence.** `--monitor-minutes` defaults to 30 → `ceil(minutes/5)`
+  passes after explore; the crawler enforces a ≥ 300 s interval between passes
+  and re-opens the same screens from the root by recorded selector path. The
+  separate `monitor` stage is skipped when explore already ran the passes.
+- **Share mechanics.** `share_summary.py` re-runs `scan_for_secrets` on each
+  file, copies to `docs/discovery/<YYYY-MM-DD>/`, and creates
+  `discovery/summary-<YYYY-MM-DD-HHMM>` (suffix `-2` on collision) with a
+  temporary `GIT_INDEX_FILE` + `read-tree`/`hash-object`/`update-index`/
+  `write-tree`/`commit-tree`/`update-ref`, then `git push -u origin <branch>`.
+  The working tree / current branch is left untouched; only the summary files
+  are committed. `discover.sh` prints `Summary pushed to \`<branch>\`.` on
+  success and a resume hint on push failure.
+- **Test/fixture flags.** `--fixture-capture` and `--fixture-meta` let the
+  summarize/review/teardown path run without a device (used for DoD #4). In
+  fixture mode teardown never touches `adb`, the proxy, or the emulator.
+- **`state.py` formats.** `.state/state.json` holds `run_tag`, `completed`,
+  `stages`, `run_mode`, `pinning_verdict`, `screens`, `monitor_passes`,
+  device/tool paths; `.state/meta.json` holds `run_mode`, `pinning_verdict`,
+  `screens`, `static_endpoints_file`, `explore`, `monitor_passes[]`. Both are
+  gitignored.
+- **E2E determinism.** `apps/web/e2e/start-server.mjs` starts the built
+  production server on port 4173 with a temp SQLite DB (`os.tmpdir()`),
+  `STATUS_SOURCES=simulated,report`, 2 s poll, generous report rate limits, and
+  cleans up on exit. The spec posts a `started` report for
+  `waverly-garden-w1` (UUID `X-Device-Id`) so the countdown card is
+  deterministic; screenshots are captured at 390×844 after the sheet animation.
 
 ## Next 5 recommended tasks
 
