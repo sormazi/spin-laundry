@@ -31,6 +31,11 @@ tools/discovery/.venv/
 # Discovery captures (may contain sensitive traffic, even after redaction)
 captures/
 tools/discovery/captures/
+tools/discovery/.state/
+tools/discovery/apk/
+tools/discovery/decompiled/
+docs/discovery/.tmp/
+apps/web/e2e/.results/
 
 # OS / editor
 .DS_Store

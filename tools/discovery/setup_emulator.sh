@@ -142,9 +142,14 @@ echo "Using CA certificate: ${CA_CERT}"
 OPENSSL_BIN="${OPENSSL:-}"
 if [ -z "$OPENSSL_BIN" ]; then
   for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
-    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" x509 -help 2>&1 | grep -q "subject_hash_old"; then
-      OPENSSL_BIN="$candidate"
-      break
+    if command -v "$candidate" >/dev/null 2>&1; then
+      HELP_OUT="$("$candidate" x509 -help 2>&1 || true)"
+      case "$HELP_OUT" in
+        *subject_hash_old*)
+          OPENSSL_BIN="$candidate"
+          break
+          ;;
+      esac
     fi
   done
 fi

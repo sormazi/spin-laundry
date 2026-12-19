@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example.laundry" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]">
+    <node index="0" text="Laundry" resource-id="com.example.laundry:id/title" class="android.widget.TextView" package="com.example.laundry" content-desc="" clickable="false" enabled="true" bounds="[0,80][1080,180]" />
+    <node index="1" text="Settings" resource-id="com.example.laundry:id/menu_settings" class="android.widget.Button" package="com.example.laundry" content-desc="" clickable="true" enabled="true" bounds="[900,60][1060,180]" />
+    <node index="2" text="Founders Hall" resource-id="com.example.laundry:id/location_item" class="android.widget.Button" package="com.example.laundry" content-desc="" clickable="true" enabled="true" bounds="[40,260][1040,360]" />
+    <node index="3" text="Harbor Annex" resource-id="com.example.laundry:id/location_item_2" class="android.widget.Button" package="com.example.laundry" content-desc="" clickable="true" enabled="true" bounds="[40,380][1040,480]" />
+    <node index="4" text="Pay now" resource-id="com.example.laundry:id/pay_banner" class="android.widget.Button" package="com.example.laundry" content-desc="" clickable="true" enabled="true" bounds="[40,600][1040,700]" />
+  </node>
+</hierarchy>
