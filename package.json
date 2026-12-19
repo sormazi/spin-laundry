@@ -2,7 +2,7 @@
   "name": "spin",
   "version": "0.1.0",
   "private": true,
-  "description": "Spin — real-time laundry machine availability for NYU dorms",
+  "description": "Spin \u2014 real-time laundry machine availability for NYU dorms",
   "workspaces": [
     "apps/server",
     "apps/web",
@@ -19,7 +19,9 @@
     "start": "node apps/server/dist/index.js",
     "seed:validate": "npm run build -w @spin/shared && npm run seed:validate -w @spin/server",
     "seed:reset": "npm run build -w @spin/shared && npm run seed:reset -w @spin/server",
-    "test:discovery": "if [ -x tools/discovery/.venv/bin/python ]; then tools/discovery/.venv/bin/python -m pytest tools/discovery/tests -q; else python3 -m pytest tools/discovery/tests -q; fi"
+    "test:discovery": "if [ -x tools/discovery/.venv/bin/python ]; then tools/discovery/.venv/bin/python -m pytest tools/discovery/tests -q; else python3 -m pytest tools/discovery/tests -q; fi",
+    "discover": "bash tools/discovery/discover.sh",
+    "e2e": "npm run build && npm run e2e -w @spin/web"
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
