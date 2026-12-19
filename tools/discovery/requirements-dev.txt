@@ -1,0 +1,2 @@
+# Test requirements for tools/discovery (pytest tests; no mitmproxy needed to run tests)
+pytest>=8,<10

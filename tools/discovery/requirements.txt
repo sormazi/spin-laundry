@@ -1,0 +1,2 @@
+# Runtime requirements for tools/discovery (capture.sh, setup_emulator.sh)
+mitmproxy>=11,<13
