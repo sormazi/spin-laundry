@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Builds
+dist/
+*.tsbuildinfo
+packages/shared/dist/
+apps/server/dist/
+apps/web/dist/
+
+# Local env and secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data
+apps/server/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Test output
+coverage/
+.vitest/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+tools/discovery/.venv/
+
+# Discovery captures (may contain sensitive traffic, even after redaction)
+captures/
+tools/discovery/captures/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.log

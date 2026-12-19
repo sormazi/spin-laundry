@@ -1,0 +1,28 @@
+{
+  "name": "spin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Spin — real-time laundry machine availability for NYU dorms",
+  "workspaces": [
+    "apps/server",
+    "apps/web",
+    "packages/shared"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "npm run build -w @spin/shared && concurrently -k -n server,web -c cyan,magenta \"npm run dev -w @spin/server\" \"npm run dev -w @spin/web\"",
+    "build": "npm run build -w @spin/shared && npm run build -w @spin/web && npm run build -w @spin/server",
+    "typecheck": "npm run build -w @spin/shared && npm run typecheck -w @spin/server && npm run typecheck -w @spin/web",
+    "test": "npm run build -w @spin/shared && npm run test -w @spin/shared && npm run test -w @spin/server",
+    "start": "node apps/server/dist/index.js",
+    "seed:validate": "npm run build -w @spin/shared && npm run seed:validate -w @spin/server",
+    "seed:reset": "npm run build -w @spin/shared && npm run seed:reset -w @spin/server",
+    "test:discovery": "if [ -x tools/discovery/.venv/bin/python ]; then tools/discovery/.venv/bin/python -m pytest tools/discovery/tests -q; else python3 -m pytest tools/discovery/tests -q; fi"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "typescript": "~5.9.3"
+  }
+}
