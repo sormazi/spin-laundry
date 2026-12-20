@@ -23,10 +23,12 @@ progress saved in `tools/discovery/.state/` (gitignored) after each one:
    APIs (not Google Play), matching your arch, if it does not exist.
 3. **boot** — starts the emulator in a visible window and waits for
    `sys.boot_completed` (with a timeout and a clear error).
-4. **cert** — `adb root`, then installs the mitmproxy CA as a system CA using a
-   tmpfs overlay on `/system/etc/security/cacerts` (preserves existing certs,
-   permissions, and SELinux labels; does not survive reboot, so it is re-applied
-   every run and verified).
+4. **cert** — `adb root`, runs `setenforce 0` on the `spin-discovery` device
+   only (API 33 Google APIs enforces SELinux and blocks the tmpfs mount; this
+   resets on reboot and is re-applied every run), then installs the mitmproxy CA
+   as a system CA using a tmpfs overlay on `/system/etc/security/cacerts`
+   (preserves existing certs, permissions, and SELinux labels; does not survive
+   reboot, so it is re-applied every run and verified).
 5. **apk** — gets the vendor app onto the emulator. Preference order:
    already installed → `APK_PATH` or files in `tools/discovery/apk/` (single
    `.apk`, split APKs via `install-multiple`, or `.xapk`/`.apks` bundles) →
@@ -82,8 +84,17 @@ npm run discover -- --from summarize \
 ```
 
 Other flags: `--dry-run` (print the plan; make no changes), `--monitor-minutes N`,
-`--no-monitor`, `--skip-crawl`, `--no-push`, `--port N`, `--avd-name NAME`,
-`--stage-help`.
+`--no-monitor`, `--skip-crawl`, `--no-push`, `--cleanup` (clear a stale
+emulator proxy and stop a stale `mitmdump` using `.state/mitmdump.pid`, then
+exit), `--port N`, `--avd-name NAME`, `--stage-help`.
+
+On startup (non-dry-run), `discover.sh` also self-heals stale state left by a
+crashed run before its lock is released: it stops a stale `mitmdump` recorded
+in `.state/mitmdump.pid` and clears a non-default `http_proxy` on the
+`spin-discovery` emulator (never another emulator or a physical phone). Signals
+`EXIT`, `INT`, `TERM` and `HUP` all clear the proxy and stop `mitmdump`; every
+`adb` device operation is pinned to the resolved `spin-discovery` serial (or an
+explicit `ANDROID_SERIAL`).
 
 ## Safety rules (also enforced in code)
 
@@ -131,12 +142,12 @@ gitignored.
 | `state.py` | State/metadata helper for `.state/state.json` and `.state/meta.json`. |
 | `crawl.py` | Safety crawler: BFS over the app UI, deny-before-allow lists at the top of the file, `--dry-run`, fixture mode, monitor passes (interval ≥ 300 s), writes `crawl_log.jsonl` and `screen_map.md`. |
 | `pinning.py` | Detects likely certificate pinning from TLS handshake failures + decrypted response counts. |
-| `install_cert.sh` | Installs the mitmproxy CA into `/system/etc/security/cacerts` via a tmpfs overlay (system CA, no partition edits; re-applied per session). |
+| `install_cert.sh` | Refuses any AVD other than `spin-discovery` (or `SPIN_AVD_NAME`); runs `setenforce 0` before installing the mitmproxy CA into `/system/etc/security/cacerts` via a tmpfs overlay (system CA, no partition edits; re-applied per session). |
 | `setup_emulator.sh` | Legacy manual helper: `adb root` + `adb remount` + CA install + proxy; `--clear` removes the proxy. |
 | `capture.sh` | Legacy manual capture: `mitmdump` + `log_endpoints.py`, Ctrl-C to stop and summarize. |
 | `log_endpoints.py` | mitmproxy addon + testable helpers. Writes JSONL records `{timestamp, method, host, path, query, status, contentType, truncated, body}` (bodies capped at 20 KB), skips payment-like routes, redacts secrets, never stores request headers/bodies. Records client-side TLS handshake failures to `*.tls.jsonl` for the pinning check. |
 | `summarize.py` | Builds `captures/SUMMARY.md` (metadata header, monitor-pass diff, secret self-scan); `--check-only` re-scans a file. |
-| `share_summary.py` | Re-runs the secret scan, copies only `SUMMARY.md` / `STATIC_ENDPOINTS.md` to `docs/discovery/<date>/`, commits them on `discovery/summary-<date-time>` via git plumbing, pushes. |
+| `share_summary.py` | Re-runs the secret scan on the exact bytes copied into `docs/discovery/<date>/`, stages only those paths via git plumbing, commits on `discovery/summary-<date-time>`, pushes only that branch, restores the starting branch's clean tree, and removes the local branch if the push fails. |
 | `apk_tools.py` | APK input handling: installed detection, `APK_PATH`, `apk/` directory, `.apk`/splits/`.xapk`/`.apks`, `install -r` / `install-multiple -r`. |
 | `pull_apk_from_phone.sh` | Pulls the vendor app APK(s) from your own Android phone (USB debugging), asking you to confirm the package name. |
 | `grep_endpoints.sh` | Static fallback: decompiles with `jadx` (or scans existing jadx output) and writes URL/path/host candidates to `captures/STATIC_ENDPOINTS.md`. |

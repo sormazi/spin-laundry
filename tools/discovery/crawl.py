@@ -426,14 +426,18 @@ def detect_blocking_dialog(root: Node) -> Optional[Dict[str, str]]:
     dialog = find_dialog(root)
     if dialog is None:
         return None
+    best: Optional[Dict[str, str]] = None
     for node in dialog.walk():
         # Subtree-aware: a dialog/bottom-sheet button label may live in a child.
+        # Pick the shortest matching label (the specific button/title) rather
+        # than the whole dialog's text, so logs stay concise and non-personal.
         label = " ".join(t for t in node.collect_texts() if t)
         deny_text = node.subtree_deny_text()
         if deny_text and matches_deny(deny_text):
             shown = label or node.rid or node.cls
-            return {"text": shown, "reason": "deny phrase in dialog/bottom sheet"}
-    return None
+            if best is None or len(shown) < len(best["text"]):
+                best = {"text": shown, "reason": "deny phrase in dialog/bottom sheet"}
+    return best
 
 
 def denied_controls(root: Node) -> List[Node]:

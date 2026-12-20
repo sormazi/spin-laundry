@@ -152,6 +152,9 @@ def test_share_refuses_secret_and_commits_only_reviewed_files(tmp_path: Path) ->
     assert branches == ""
 
     summary.write_text("# Summary\n\n- **Unique endpoints:** 2\n")
+    status_before = subprocess.run(
+        ["git", "status", "--short"], cwd=repo, capture_output=True, text=True
+    ).stdout
     result = share_summary.share(summary, static, root=repo, date="2025-09-14", push=False)
     assert result["branch"] == "discovery/summary-2025-09-14"
     assert result["pushed"] is False
@@ -165,12 +168,26 @@ def test_share_refuses_secret_and_commits_only_reviewed_files(tmp_path: Path) ->
     assert "docs/discovery/2025-09-14/SUMMARY.md" in committed
     assert "docs/discovery/2025-09-14/STATIC_ENDPOINTS.md" in committed
     assert all("raw.jsonl" not in name and name.endswith((".md", "README.md")) for name in committed)
-    # Working tree is not left staged.
-    status = subprocess.run(["git", "status", "--short"], cwd=repo, capture_output=True, text=True).stdout
-    assert "docs/" in status  # untracked (not staged)
+    # Returns to the starting branch with a clean working tree.
+    branch_now = subprocess.run(
+        ["git", "branch", "--show-current"], cwd=repo, capture_output=True, text=True
+    ).stdout.strip()
+    assert branch_now == "main"
+    status = subprocess.run(
+        ["git", "status", "--short"], cwd=repo, capture_output=True, text=True
+    ).stdout
+    assert status == status_before
+    assert "docs/" not in status
+    # Nothing but the reviewed summary files was committed.
+    assert set(committed) == {
+        "README.md",
+        "docs/discovery/2025-09-14/SUMMARY.md",
+        "docs/discovery/2025-09-14/STATIC_ENDPOINTS.md",
+    }
     # A second share with the same day gets a unique branch.
     second = share_summary.share(summary, static, root=repo, date="2025-09-14", push=False)
     assert second["branch"] == "discovery/summary-2025-09-14-2"
+    assert subprocess.run(["git", "status", "--short"], cwd=repo, capture_output=True, text=True).stdout == "?? captures/\n"
 
 
 def test_share_pushes_to_remote(tmp_path: Path) -> None:
@@ -191,3 +208,95 @@ def test_share_pushes_to_remote(tmp_path: Path) -> None:
         text=True,
     ).stdout.splitlines()
     assert result["branch"] in refs
+
+
+def test_share_scans_exact_copied_bytes(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    summary = tmp_path / "SUMMARY.md"
+    summary.write_text("# Safe summary\n")
+    real_scan = share_summary.sm.scan_for_secrets
+    scanned: list[str] = []
+
+    def fake_scan(text: str):
+        scanned.append(text)
+        if len(scanned) == 1:
+            # Simulate the source changing after the initial pre-scan but
+            # before it is copied into docs/: the copied bytes must be scanned.
+            summary.write_text("api key: sk_live_abcdefghijklmno\n")
+            return []
+        return real_scan(text)
+
+    monkeypatch.setattr(share_summary.sm, "scan_for_secrets", fake_scan)
+    with pytest.raises(share_summary.ShareError) as excinfo:
+        share_summary.share(summary, None, root=repo, date="2025-09-14", push=False)
+    assert "copied" in str(excinfo.value)
+    assert len(scanned) >= 2
+    assert any("sk_live_" in text for text in scanned)
+    assert (
+        subprocess.run(
+            ["git", "branch", "--list", "discovery/*"], cwd=repo, capture_output=True, text=True
+        ).stdout.strip()
+        == ""
+    )
+    assert (
+        subprocess.run(["git", "status", "--short"], cwd=repo, capture_output=True, text=True).stdout
+        == ""
+    )
+    assert not (repo / "docs").exists()
+
+
+def test_share_push_failure_removes_local_branch_and_restores_tree(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    subprocess.run(
+        ["git", "remote", "add", "origin", str(tmp_path / "missing-remote.git")],
+        cwd=repo,
+        check=True,
+    )
+    summary = tmp_path / "SUMMARY.md"
+    summary.write_text("# Summary\n")
+    with pytest.raises(share_summary.ShareError) as excinfo:
+        share_summary.share(summary, None, root=repo, date="2025-09-14", push=True)
+    assert "Push failed" in str(excinfo.value)
+    assert (
+        subprocess.run(
+            ["git", "branch", "--list", "discovery/*"], cwd=repo, capture_output=True, text=True
+        ).stdout.strip()
+        == ""
+    )
+    assert (
+        subprocess.run(["git", "status", "--short"], cwd=repo, capture_output=True, text=True).stdout
+        == ""
+    )
+    assert not (repo / "docs").exists()
+
+
+def test_share_restores_pre_existing_docs_file_and_clean_tree(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    dest_dir = repo / "docs" / "discovery" / "2025-09-14"
+    dest_dir.mkdir(parents=True)
+    dest = dest_dir / "SUMMARY.md"
+    dest.write_text("# Previous summary\n")
+    subprocess.run(["git", "add", "docs"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "existing summary"], cwd=repo, check=True)
+    summary = tmp_path / "SUMMARY.md"
+    summary.write_text("# New summary\n")
+    result = share_summary.share(summary, None, root=repo, date="2025-09-14", push=False)
+    assert dest.read_text() == "# Previous summary\n"
+    assert (
+        subprocess.run(["git", "status", "--short"], cwd=repo, capture_output=True, text=True).stdout
+        == ""
+    )
+    committed = subprocess.run(
+        ["git", "show", f"{result['branch']}:docs/discovery/2025-09-14/SUMMARY.md"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert committed == "# New summary\n"

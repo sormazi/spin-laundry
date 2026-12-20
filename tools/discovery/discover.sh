@@ -66,6 +66,9 @@ SUMMARY_PATH=""
 STATIC_PATH=""
 MITM_PID=""
 CAPTURE_ACTIVE=0
+LOCK_HELD=0
+CLEANUP_ONLY=0
+PID_FILE="$STATE_DIR/mitmdump.pid"
 
 usage() {
   cat <<EOF
@@ -88,6 +91,7 @@ Flags:
   --fixture-capture P   Use a capture JSONL instead of a live capture (testing)
   --fixture-meta P      Use a metadata JSON instead of the run metadata (testing)
   --no-push             Create the share branch locally, do not push
+  --cleanup             Clear a stale emulator proxy and stop a stale mitmdump, then exit
   --port N              mitmproxy listen port (default ${PORT})
   --avd-name NAME       AVD name (default ${AVD_NAME})
   --stage-help          List stage names and exit
@@ -164,6 +168,7 @@ while [ $# -gt 0 ]; do
       FIXTURE_META="${1:-}"
       ;;
     --no-push) SPIN_NO_PUSH=1 ;;
+    --cleanup) CLEANUP_ONLY=1 ;;
     --port)
       shift
       PORT="${1:-}"
@@ -303,10 +308,20 @@ cleanup_capture() {
   if [ -n "$MITM_PID" ] && kill -0 "$MITM_PID" 2>/dev/null; then
     kill -INT "$MITM_PID" 2>/dev/null || true
     wait "$MITM_PID" 2>/dev/null || true
+  elif [ -f "$PID_FILE" ]; then
+    local stale_pid
+    stale_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$stale_pid" ] && kill -0 "$stale_pid" 2>/dev/null; then
+      kill -INT "$stale_pid" 2>/dev/null || true
+    fi
   fi
   MITM_PID=""
   CAPTURE_ACTIVE=0
-  rm -rf "$STATE_DIR/.lock" 2>/dev/null || true
+  rm -f "$PID_FILE" 2>/dev/null || true
+  if [ "$LOCK_HELD" -eq 1 ]; then
+    rm -rf "$STATE_DIR/.lock" 2>/dev/null || true
+    LOCK_HELD=0
+  fi
 }
 
 # shellcheck disable=SC2329
@@ -315,10 +330,30 @@ on_exit() {
   if [ "$CAPTURE_ACTIVE" -eq 1 ] || [ -n "$MITM_PID" ]; then
     cleanup_capture
   fi
+  if [ "$LOCK_HELD" -eq 1 ]; then
+    rm -rf "$STATE_DIR/.lock" 2>/dev/null || true
+    LOCK_HELD=0
+  fi
   exit "$code"
 }
+
+# shellcheck disable=SC2329
+on_signal() {
+  local sig="$1"
+  cleanup_capture
+  echo
+  echo "Interrupted (${sig}). Progress is saved; rerun with --resume." >&2
+  case "$sig" in
+    INT) exit 130 ;;
+    TERM) exit 143 ;;
+    HUP) exit 129 ;;
+    *) exit 130 ;;
+  esac
+}
 trap on_exit EXIT
-trap 'cleanup_capture; echo; echo "Interrupted. Progress is saved; rerun with --resume." >&2; exit 130' INT TERM
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+trap 'on_signal HUP' HUP
 
 detect_arch() {
   local machine
@@ -442,6 +477,102 @@ detect_serial() {
     fi
   done < <("$adb" devices 2>/dev/null | awk 'NR > 1 && $2 ~ /offline|unauthorized/ && $1 ~ /^emulator-/ { print $1 }')
   echo ""
+}
+
+adb_for_cleanup() {
+  local candidate=""
+  candidate="$(state get adb_path --default "" 2>/dev/null || true)"
+  if [ -n "$candidate" ] && { command -v "$candidate" >/dev/null 2>&1 || [ -x "$candidate" ]; }; then
+    echo "$candidate"
+    return 0
+  fi
+  if [ -n "${ADB:-}" ] && { command -v "$ADB" >/dev/null 2>&1 || [ -x "$ADB" ]; }; then
+    echo "$ADB"
+    return 0
+  fi
+  if command -v adb >/dev/null 2>&1; then
+    command -v adb
+    return 0
+  fi
+  local sdk=""
+  sdk="$(detect_sdk 2>/dev/null || true)"
+  if [ -n "$sdk" ] && [ -x "$sdk/platform-tools/adb" ]; then
+    echo "$sdk/platform-tools/adb"
+    return 0
+  fi
+  echo ""
+}
+
+# Startup self-heal / --cleanup: stop a mitmdump left over from a crashed run
+# (identified by tools/discovery/.state/mitmdump.pid) and clear a stale
+# http_proxy on our spin-discovery emulator only. Never touches other devices.
+cleanup_stale_state() {
+  local changed=0
+  if [ -f "$PID_FILE" ]; then
+    local pid cmd i
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+      case "$cmd" in
+        *mitmdump*)
+          info "Stopping stale mitmdump (PID ${pid}) from a previous run..."
+          kill -INT "$pid" 2>/dev/null || true
+          i=0
+          while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 20 ]; do
+            sleep 0.1
+            i=$((i + 1))
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || true
+          fi
+          info "Stopped stale mitmdump."
+          changed=1
+          ;;
+        *)
+          warn "PID file ${PID_FILE} points to a non-mitmdump process (PID ${pid}); leaving it alone."
+          ;;
+      esac
+    fi
+    rm -f "$PID_FILE" 2>/dev/null || true
+  fi
+
+  local adb serial proxy
+  adb="$(adb_for_cleanup)"
+  if [ -n "$adb" ]; then
+    serial="$(detect_serial "$adb" 2>/dev/null || true)"
+    if [ -n "$serial" ]; then
+      proxy="$("$adb" -s "$serial" shell settings get global http_proxy 2>/dev/null | tr -d '\r' || true)"
+      case "$proxy" in
+        ""|"null"|":0")
+          ;;
+        *)
+          info "Clearing stale emulator proxy on ${serial} (was ${proxy})..."
+          "$adb" -s "$serial" shell settings put global http_proxy :0 >/dev/null 2>&1 || true
+          changed=1
+          ;;
+      esac
+    fi
+  fi
+
+  if [ -d "$STATE_DIR/.lock" ]; then
+    local lock_pid
+    lock_pid="$(cat "$STATE_DIR/.lock/pid" 2>/dev/null || true)"
+    if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
+      if [ "$lock_pid" != "$$" ]; then
+        info "Another discovery run (PID ${lock_pid}) is active; leaving its lock untouched."
+      fi
+    else
+      rm -rf "$STATE_DIR/.lock"
+      info "Removed stale lock directory."
+      changed=1
+    fi
+  fi
+
+  if [ "$changed" -eq 1 ]; then
+    info "Cleanup complete."
+  else
+    info "Nothing stale to clean up."
+  fi
 }
 
 # --- stages -------------------------------------------------------------------
@@ -763,7 +894,7 @@ stage_cert() {
     warn "No emulator found for the cert stage."
     return 1
   fi
-  if ! ANDROID_SERIAL="$SERIAL" ADB="$ADB" bash "$SCRIPT_DIR/install_cert.sh"; then
+  if ! ANDROID_SERIAL="$SERIAL" SPIN_AVD_NAME="$AVD_NAME" ADB="$ADB" bash "$SCRIPT_DIR/install_cert.sh"; then
     warn "Certificate install failed."
     return 1
   fi
@@ -896,6 +1027,7 @@ stage_capture() {
     "$MITMDUMP" --listen-port "$PORT" -s "$SCRIPT_DIR/log_endpoints.py" >"$mitm_log" 2>&1 &
   MITM_PID=$!
   CAPTURE_ACTIVE=1
+  echo "$MITM_PID" > "$PID_FILE"
   local tries=0
   while [ "$tries" -lt 40 ]; do
     if ! kill -0 "$MITM_PID" 2>/dev/null; then
@@ -903,6 +1035,7 @@ stage_capture() {
       tail -n 20 "$mitm_log" >&2 || true
       MITM_PID=""
       CAPTURE_ACTIVE=0
+      rm -f "$PID_FILE" 2>/dev/null || true
       return 1
     fi
     if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -939,7 +1072,15 @@ ensure_capture_alive() {
     "$MITMDUMP" --listen-port "$PORT" -s "$SCRIPT_DIR/log_endpoints.py" >>"$CAPTURE_DIR/mitmproxy.log" 2>&1 &
   MITM_PID=$!
   CAPTURE_ACTIVE=1
+  echo "$MITM_PID" > "$PID_FILE"
   sleep 1
+  if ! kill -0 "$MITM_PID" 2>/dev/null; then
+    warn "mitmdump exited early; see ${CAPTURE_DIR}/mitmproxy.log."
+    MITM_PID=""
+    CAPTURE_ACTIVE=0
+    rm -f "$PID_FILE" 2>/dev/null || true
+    return 1
+  fi
   "$ADB" -s "$SERIAL" shell settings put global http_proxy "${PROXY_HOST}:${PORT}" >/dev/null 2>&1 || true
   info "Restarted mitmdump for the resumed session (proxy -> ${PROXY_HOST}:${PORT})."
   return 0
@@ -1353,14 +1494,18 @@ stage_review() {
       if [ "${SPIN_NO_PUSH:-0}" = "1" ]; then
         share_args+=(--no-push)
       fi
-      if ! "$PYTHON" "$SCRIPT_DIR/share_summary.py" "${share_args[@]}"; then
+      local share_output
+      if ! share_output="$("$PYTHON" "$SCRIPT_DIR/share_summary.py" "${share_args[@]}" 2>&1)"; then
+        printf '%s\n' "$share_output" >&2
         warn "Sharing failed (see message above)."
         return 1
       fi
-      BRANCH_PUSHED="$(cd "$REPO_ROOT" && git branch --show-current 2>/dev/null || true)"
-      # Extract the pushed branch name from refs that match discovery/summary-*
+      printf '%s\n' "$share_output"
       local pushed_branch
-      pushed_branch="$(cd "$REPO_ROOT" && git for-each-ref --sort=-committerdate --format='%(refname:short)' 'refs/heads/discovery/summary-*' | head -n 1)"
+      pushed_branch="$(printf '%s\n' "$share_output" | sed -n 's/^Committed .* on branch //p' | tail -n 1)"
+      if [ -z "$pushed_branch" ]; then
+        pushed_branch="$(cd "$REPO_ROOT" && git for-each-ref --sort=-committerdate --format='%(refname:short)' 'refs/heads/discovery/summary-*' | head -n 1)"
+      fi
       BRANCH_PUSHED="$pushed_branch"
       stage_done review "shared:${pushed_branch}"
       ;;
@@ -1481,6 +1626,19 @@ if [ -n "$FROM_STAGE" ] && ! is_supported_stage "$FROM_STAGE"; then
   exit 2
 fi
 
+if [ "$CLEANUP_ONLY" -eq 1 ]; then
+  mkdir -p "$STATE_DIR"
+  if [ -d "$STATE_DIR/.lock" ]; then
+    lock_pid="$(cat "$STATE_DIR/.lock/pid" 2>/dev/null || true)"
+    if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
+      echo "Another discovery run (PID ${lock_pid}) is active; refusing to clean up while it may be capturing." >&2
+      exit 3
+    fi
+  fi
+  cleanup_stale_state
+  exit 0
+fi
+
 if [ "$DRY_RUN" -ne 1 ]; then
   mkdir -p "$STATE_DIR"
   # Single capture/monitor session at a time: a lock directory prevents two
@@ -1495,18 +1653,8 @@ if [ "$DRY_RUN" -ne 1 ]; then
     mkdir "$STATE_DIR/.lock"
   fi
   echo "$$" > "$STATE_DIR/.lock/pid"
-  cleanup_capture() {
-    if [ "$CAPTURE_ACTIVE" -eq 1 ] && [ -n "$ADB" ] && [ -n "$SERIAL" ]; then
-      "$ADB" -s "$SERIAL" shell settings put global http_proxy :0 >/dev/null 2>&1 || true
-    fi
-    if [ -n "$MITM_PID" ] && kill -0 "$MITM_PID" 2>/dev/null; then
-      kill -INT "$MITM_PID" 2>/dev/null || true
-      wait "$MITM_PID" 2>/dev/null || true
-    fi
-    MITM_PID=""
-    CAPTURE_ACTIVE=0
-    rm -rf "$STATE_DIR/.lock" 2>/dev/null || true
-  }
+  LOCK_HELD=1
+  cleanup_stale_state
   # Resume logic: --from restarts from the given stage (clearing stage
   # completions); --resume skips stages that finished in the saved state; a
   # plain run starts a fresh run unless --fixture-* test mode is requested.

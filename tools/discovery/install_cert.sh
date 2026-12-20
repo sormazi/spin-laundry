@@ -9,6 +9,7 @@ set -euo pipefail
 
 ADB="${ADB:-adb}"
 SERIAL="${ANDROID_SERIAL:-}"
+AVD_NAME="${SPIN_AVD_NAME:-spin-discovery}"
 CA_CERT="${SPIN_CA_CERT:-}"
 CACERTS="/system/etc/security/cacerts"
 OVERLAY_TAG="spin-cacerts"
@@ -19,16 +20,19 @@ Usage: tools/discovery/install_cert.sh
 
 Installs the mitmproxy CA as a system CA in the running emulator via a tmpfs
 overlay:
-  1. adb root + wait-for-device
-  2. compute <subject_hash_old>.0 for the mitmproxy CA
-  3. mount a tmpfs overlay over /system/etc/security/cacerts
-  4. copy existing certs into the overlay (preserving perms/labels) + the new CA
-  5. verify the hash file is in the overlay and readable
+  1. resolve the spin-discovery emulator (or ANDROID_SERIAL) and refuse others
+  2. adb root + wait-for-device
+  3. setenforce 0 on that device (API 33 enforces SELinux on the tmpfs mount;
+     resets on reboot, so it is re-applied every run)
+  4. compute <subject_hash_old>.0 for the mitmproxy CA
+  5. mount a tmpfs overlay over /system/etc/security/cacerts
+  6. copy existing certs into the overlay (preserving perms/labels) + the new CA
+  7. verify the hash file is in the overlay and readable
 
 The overlay does NOT survive an emulator reboot, so this script is re-run for
 every discovery session. It never modifies the system partition.
 
-Environment overrides: ANDROID_SERIAL, ADB, SPIN_CA_CERT.
+Environment overrides: ANDROID_SERIAL, SPIN_AVD_NAME, ADB, SPIN_CA_CERT.
 EOF
 }
 
@@ -42,18 +46,47 @@ if ! command -v "$ADB" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Resolve the AVD name of a serial via emulator console/properties. Every adb
+# operation in this script is pinned to this one device.
+avd_name_for_serial() {
+  local candidate="$1"
+  local name=""
+  name="$("$ADB" -s "$candidate" emu avd name 2>/dev/null | tr -d '\r' | awk 'NF && $0 != "OK" { print; exit }' || true)"
+  if [ "$name" != "$AVD_NAME" ]; then
+    name="$("$ADB" -s "$candidate" shell getprop ro.kernel.qemu.avd_name 2>/dev/null | tr -d '\r' || true)"
+  fi
+  if [ "$name" != "$AVD_NAME" ]; then
+    name="$("$ADB" -s "$candidate" shell getprop ro.boot.qemu.avd_name 2>/dev/null | tr -d '\r' || true)"
+  fi
+  echo "$name"
+}
+
 if [ -z "$SERIAL" ]; then
-  SERIAL="$("$ADB" devices | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1; exit }')"
+  CANDIDATES="$("$ADB" devices | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1 }')"
+  while IFS= read -r CANDIDATE; do
+    [ -n "$CANDIDATE" ] || continue
+    if [ "$(avd_name_for_serial "$CANDIDATE")" = "$AVD_NAME" ]; then
+      SERIAL="$CANDIDATE"
+      break
+    fi
+  done <<< "$CANDIDATES"
 fi
 if [ -z "$SERIAL" ]; then
-  echo "No running emulator found in 'adb devices'." >&2
-  echo "Run the boot stage (or 'emulator -avd spin-discovery -writable-system')." >&2
+  echo "No running '${AVD_NAME}' emulator found in 'adb devices'." >&2
+  echo "Other emulators are left untouched. Run the boot stage, or set ANDROID_SERIAL for '${AVD_NAME}'." >&2
   exit 1
 fi
 
 adb_cmd() {
   "$ADB" -s "$SERIAL" "$@"
 }
+
+DETECTED_AVD="$(avd_name_for_serial "$SERIAL")"
+if [ "$DETECTED_AVD" != "$AVD_NAME" ]; then
+  echo "Refusing to modify ${SERIAL}: AVD is '${DETECTED_AVD:-unknown}', expected '${AVD_NAME}'." >&2
+  echo "This script only touches the discovery emulator (override name with SPIN_AVD_NAME)." >&2
+  exit 1
+fi
 
 STATE="$(adb_cmd get-state 2>/dev/null || true)"
 if [ "$STATE" != "device" ]; then
@@ -74,6 +107,17 @@ case "$ROOT_OUT" in
 esac
 adb_cmd wait-for-device
 echo "adb root: ${ROOT_OUT:-ok}"
+
+# 1b. API 33 Google APIs images enforce SELinux, which blocks mounting a tmpfs
+# over /system/etc/security/cacerts even as root. Switch to permissive for the
+# mount; this resets on reboot and is re-applied on every discovery run.
+SELINUX_BEFORE="$(adb_cmd shell getenforce 2>/dev/null | tr -d '\r' || true)"
+SETENFORCE_OUT="$(adb_cmd shell setenforce 0 2>&1 || true)"
+SELINUX_AFTER="$(adb_cmd shell getenforce 2>/dev/null | tr -d '\r' || true)"
+echo "SELinux: ${SELINUX_BEFORE:-unknown} -> ${SELINUX_AFTER:-unknown} (setenforce 0: ${SETENFORCE_OUT:-ok}; re-applied every run)"
+if [ "$SELINUX_AFTER" = "Enforcing" ]; then
+  echo "WARNING: SELinux is still Enforcing; the tmpfs mount may be denied." >&2
+fi
 
 # 2. Locate (or briefly generate) the mitmproxy CA certificate.
 if [ -z "$CA_CERT" ]; then

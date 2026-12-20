@@ -61,16 +61,17 @@ if ! command -v "$ADB" >/dev/null 2>&1; then
 fi
 
 adb_cmd() {
-  if [ -n "$SERIAL" ]; then
-    "$ADB" -s "$SERIAL" "$@"
-  else
-    "$ADB" "$@"
+  if [ -z "$SERIAL" ]; then
+    echo "No device serial resolved; refusing to run adb without -s." >&2
+    return 1
   fi
+  "$ADB" -s "$SERIAL" "$@"
 }
 
 if [ -z "$SERIAL" ]; then
-  mapfile -t DEVICES < <("$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1 }')
-  COUNT="${#DEVICES[@]}"
+  # Bash 3.2-compatible (macOS ships bash 3.2; no mapfile/readarray).
+  DEVICES="$("$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1 }')"
+  COUNT="$(printf '%s\n' "$DEVICES" | awk 'NF { count += 1 } END { print count + 0 }')"
   if [ "$COUNT" -eq 0 ]; then
     echo "No Android device found. Connect your phone with USB debugging enabled"
     echo "(Settings > Developer options > USB debugging), unlock it, and accept the RSA prompt." >&2
@@ -78,11 +79,11 @@ if [ -z "$SERIAL" ]; then
   fi
   if [ "$COUNT" -gt 1 ]; then
     echo "Multiple adb devices found:" >&2
-    printf '  %s\n' "${DEVICES[@]}" >&2
+    printf '%s\n' "$DEVICES" | sed 's/^/  /' >&2
     echo "Pick one with --serial <id> (or ANDROID_SERIAL=<id>)." >&2
     exit 1
   fi
-  SERIAL="${DEVICES[0]}"
+  SERIAL="$(printf '%s\n' "$DEVICES" | awk 'NF { print; exit }')"
 fi
 echo "Using device: ${SERIAL}"
 adb_cmd wait-for-device

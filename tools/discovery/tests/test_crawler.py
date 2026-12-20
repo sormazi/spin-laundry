@@ -146,6 +146,61 @@ def test_positive_control_washer_available_child_stays_candidate() -> None:
     assert crawl.denied_controls(root) == []
 
 
+def test_list_screen_with_deny_row_still_browses_safe_rows() -> None:
+    """A list on screen must not disable the per-element deny check."""
+    root = fixture("room_mixed_rows.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "ok"
+    assert blocking is None
+    labels = [node.subtree_label() for node in candidates]
+    assert labels == ["Washer 3 · Available"]
+    assert "Pay $2.25" not in labels
+    denied_labels = [node.subtree_label() for node in crawl.denied_controls(root)]
+    assert denied_labels == ["Pay $2.25"]
+
+
+def test_bottom_sheet_with_deny_phrase_blocks_screen() -> None:
+    root = fixture("sheet_pay.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "blocked"
+    assert blocking is not None
+    assert "Pay $2.25" in blocking["text"]
+    assert "dialog/bottom sheet" in blocking["reason"]
+    assert candidates == []
+
+
+def test_blocked_bottom_sheet_presses_back(tmp_path: Path) -> None:
+    root = fixture("sheet_pay.xml")
+
+    class OneScreenBackend(crawl.Backend):
+        def __init__(self) -> None:
+            self.back_calls = 0
+            self.tap_calls = 0
+
+        def current(self) -> crawl.Node:
+            return root
+
+        def tap(self, node: crawl.Node) -> None:
+            self.tap_calls += 1
+
+        def back(self) -> None:
+            self.back_calls += 1
+
+        def scroll(self, node: crawl.Node) -> bool:
+            return False
+
+    backend = OneScreenBackend()
+    crawler = crawl.Crawler(
+        backend,
+        out_dir=tmp_path,
+        sleep=lambda _seconds: None,
+        verbose=False,
+    )
+    crawler.run()
+    assert backend.back_calls >= 1
+    assert backend.tap_calls == 0
+
+
 def test_text_fields_are_never_candidates() -> None:
     xml = """<?xml version="1.0"?>
     <hierarchy><node class="android.widget.EditText" package="com.example.laundry"
