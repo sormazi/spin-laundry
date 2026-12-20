@@ -1,3 +1,5 @@
 # Runtime requirements for tools/discovery (capture.sh, setup_emulator.sh, discover.sh)
 mitmproxy>=11,<13
 uiautomator2==3.14.1
+# QR code generator for the room QR (make_qr.py; also used in tests)
+qrcode[pil]>=8,<9
