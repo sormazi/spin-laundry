@@ -1,6 +1,6 @@
 # Spin
 
-Real-time laundry machine availability for NYU dorms — a mobile-first PWA that
+Real-time laundry machine availability for dorms — a mobile-first PWA that
 shows which washers and dryers are free, in use, finishing, or broken in each
 laundry room, with live countdowns, student reports, "notify me" watches, and
 Web Push notifications.
