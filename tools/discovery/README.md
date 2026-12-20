@@ -6,6 +6,81 @@ written with real data instead of guesses. Spin itself never talks to the vendor
 app or captures your traffic — this toolkit runs only on your Mac and emulator,
 and its captures stay local (`tools/discovery/captures/` is gitignored).
 
+## Capture quickstart
+
+The turnkey path to a first live capture. Nothing here pays, adds funds, starts
+a machine, or changes account settings.
+
+> **Static-analysis caveat:** the decompiled app does not route a QR scan to
+> `api/rooms/status`. The scan handler treats the decoded value as a machine
+> label and starts the machine token → vend flow; the Room status tab is what
+> reaches `api/rooms/status` (legacy) or `api/rooms/room_status` (new). See
+> [`docs/discovery/qr-flow.md`](../../docs/discovery/qr-flow.md). If the scan
+> shows "Invalid QR Code", try `<16 digits>` as the argument.
+
+1. **Make a QR code for the room's code** (the 16-digit number from the machine
+   QR, passed exactly as written):
+   ```bash
+   tools/discovery/.venv/bin/python tools/discovery/make_qr.py <the 16-digit number>
+   ```
+   Writes `tools/discovery/captures/room_qr.png` (gitignored) and prints the
+   absolute path and the encoded value. Open the PNG on your phone.
+2. **Point the emulator's back camera at your Mac webcam** (one time; only
+   affects the `spin-discovery` AVD):
+   ```bash
+   bash tools/discovery/camera_setup.sh
+   ```
+3. **Start the guided run** (cleans up any stale capture state first, then runs
+   the stages without monitor passes):
+   ```bash
+   npm run discover -- --cleanup && npm run discover -- --no-monitor
+   ```
+4. **At the login pause** (human checkpoint 1): in the emulator window, open
+   the vendor app's **Room status** tab and your room so its status request is
+   recorded, then press Enter. If you also want to try the QR scanner, hold
+   your phone's `room_qr.png` up to the Mac webcam and let the room view load;
+   see the caveat above before relying on it. **No pay / card / start — only
+   view the room.**
+5. **Review and share:** open `tools/discovery/captures/SUMMARY.md`, check it
+   yourself, then type `share` at the prompt.
+
+Later, for a busy-window run with monitoring: use the full
+`npm run discover` (the `monitor` stage re-opens the same room every 5 minutes,
+default 30 minutes; see `--monitor-minutes`).
+
+## Scanning the QR into the emulator
+
+Primary method for putting the room-status request into a capture: display
+`room_qr.png` on your phone, point the Mac webcam at it, and scan it in the
+emulator's vendor app. The QR is the code printed on the machine-room QR (for
+400 Broome Street, a 16-digit number). Per the static notes in
+[`docs/discovery/qr-flow.md`](../../docs/discovery/qr-flow.md), this build's
+scanner may not lead to `api/rooms/status` — in that case open the app's
+**Room status** tab instead (the steps below still cover the camera setup):
+
+1. Run `tools/discovery/.venv/bin/python tools/discovery/make_qr.py <the 16-digit number>`
+   and open the generated `room_qr.png` on your phone (AirDrop, Photos, or any
+   viewer).
+2. Run `bash tools/discovery/camera_setup.sh` once to set
+   `hw.camera.back = webcam0` in `~/.android/avd/spin-discovery.avd/config.ini`.
+   This only affects the `spin-discovery` AVD; other AVDs are refused and left
+   alone. The emulator launch equivalent is `-camera-back webcam0`
+   (`npm run discover` reads the AVD config, so no extra flag is needed).
+   Restart the emulator if it was already running.
+3. Start `npm run discover` (or `npm run discover -- --no-monitor` for a quick
+   single-pass run). At the login pause, open the vendor app's QR scanner, point
+   the Mac webcam at `room_qr.png` on your phone, and wait for the room view to
+   load. If the scan is rejected or does not show the room, open the **Room
+   status** tab and your room instead. Then press Enter in the terminal.
+
+Notes: the scanner uses the back camera (`OpenCameraInterface` picks the
+`facing == BACK` camera), so `hw.camera.back` is what matters. The Mac webcam
+appears in the emulator's `-webcam-list` as `webcam0` (typically FaceTime HD
+Camera); use `-camera-back webcam0` or `-camera-back webcam1` if you prefer a
+different host camera. On macOS, grant the terminal/emulator camera permission
+the first time it asks. Static notes on what the app does with the decoded
+value are in [`docs/discovery/qr-flow.md`](../../docs/discovery/qr-flow.md).
+
 ## Quick start: one command
 
 ```bash
@@ -150,11 +225,13 @@ gitignored.
 | `share_summary.py` | Re-runs the secret scan on the exact bytes copied into `docs/discovery/<date>/`, stages only those paths via git plumbing, commits on `discovery/summary-<date-time>`, pushes only that branch, restores the starting branch's clean tree, and removes the local branch if the push fails. |
 | `apk_tools.py` | APK input handling: installed detection, `APK_PATH`, `apk/` directory, `.apk`/splits/`.xapk`/`.apks`, `install -r` / `install-multiple -r`. |
 | `pull_apk_from_phone.sh` | Pulls the vendor app APK(s) from your own Android phone (USB debugging), asking you to confirm the package name. |
+| `make_qr.py` | Generates a QR PNG for the room's machine code (positional arg, default output `captures/room_qr.png`, prints the absolute path and encoded value). |
+| `camera_setup.sh` | Idempotently sets `hw.camera.back = webcam0` in the `spin-discovery` AVD's `config.ini` (refuses any other AVD; never starts an emulator). |
 | `grep_endpoints.sh` | Static fallback: decompiles with `jadx` (or scans existing jadx output) and writes URL/path/host candidates to `captures/STATIC_ENDPOINTS.md`. |
 | `fixtures/fake_capture.jsonl` | Synthetic single-pass capture for demos/tests. |
 | `fixtures/fake_capture_multipass.jsonl` + `.meta.json` | Synthetic multi-pass capture + metadata: one endpoint's status/end-time fields change between passes. |
 | `fixtures/ui/*.xml` + `manifest.json` | Saved uiautomator dumps for crawler tests and `--dry-run --fixture-dir`. |
-| `tests/` | pytest suite: redaction, truncation, secret scan, endpoint templating, summarize diff, crawler safety/loops/dry-run, pinning, state, share, APK tools. |
+| `tests/` | pytest suite: redaction, truncation, secret scan, endpoint templating, summarize diff, crawler safety/loops/dry-run, pinning, state, share, APK tools, QR round-trip, camera setup. |
 
 ## Individual stages and manual tools
 
@@ -163,6 +240,10 @@ Run the full guided flow with `npm run discover`, or use pieces directly:
 ```bash
 # list stages / flags
 npm run discover -- --help
+
+# room QR for the emulator camera (see "Capture quickstart" above)
+tools/discovery/.venv/bin/python tools/discovery/make_qr.py <the 16-digit number>
+bash tools/discovery/camera_setup.sh
 
 # individual stages
 tools/discovery/discover.sh --from preflight
@@ -191,7 +272,7 @@ python3 tools/discovery/share_summary.py --summary tools/discovery/captures/SUMM
 Environment overrides: `SPIN_AVD_NAME`, `SPIN_PROXY_PORT`, `SPIN_MONITOR_MINUTES`,
 `SPIN_PYTHON`, `SPIN_CAPTURE_DIR`, `SPIN_DISCOVERY_STATE_DIR`, `APK_PATH`,
 `SPIN_CA_CERT`, `ANDROID_SDK_ROOT`/`ANDROID_HOME`, `EMULATOR`, `ADB`, `MITMDUMP`,
-`JADX`, `OPENSSL`, `ANDROID_SERIAL`.
+`JADX`, `OPENSSL`, `ANDROID_SERIAL`, `SPIN_AVD_HOME`, `SPIN_CAMERA_BACK`.
 
 ## Manual prerequisites (what preflight installs for you)
 
@@ -214,7 +295,9 @@ Environment overrides: `SPIN_AVD_NAME`, `SPIN_PROXY_PORT`, `SPIN_MONITOR_MINUTES
    python3 -m venv tools/discovery/.venv
    tools/discovery/.venv/bin/python -m pip install -r tools/discovery/requirements-dev.txt
    ```
-   `requirements.txt` pins `mitmproxy>=11,<13` and `uiautomator2==3.14.1`.
+   `requirements.txt` pins `mitmproxy>=11,<13`, `uiautomator2==3.14.1`, and
+   `qrcode[pil]>=8,<9`; `requirements-dev.txt` adds `pytest` and
+   `opencv-python` (used only for the QR round-trip test).
 8. **The laundry vendor's Android app** on the emulator — either already
    installed, via `APK_PATH` / `tools/discovery/apk/` (APK, splits, `.xapk`,
    `.apks`), or pulled from your phone with `pull_apk_from_phone.sh`. The APK

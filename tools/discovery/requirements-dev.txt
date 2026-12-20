@@ -1,2 +1,4 @@
 # Test requirements for tools/discovery (pytest tests; no mitmproxy needed to run tests)
 pytest>=8,<10
+# True round-trip QR decode in tests (QRCodeDetector)
+opencv-python>=4.10,<5

@@ -193,6 +193,32 @@ device, and `pull_apk_from_phone.sh` against a real phone are statically/unit
 validated only. `react`/`apps/web` has no standalone unit-test runner; UI
 checks are the Playwright e2e test.
 
+### Capture prep
+
+Offline prep only: no emulator was started, the vendor app was not installed
+or opened, and `npm run discover` / any capture was not run. Local code, docs,
+and static analysis of the existing gitignored jadx output only.
+
+| Item | What changed | Test | Commit |
+| --- | --- | --- | --- |
+| QR generator | Added `tools/discovery/make_qr.py` (`<code>` positional, `-o/--output` default `tools/discovery/captures/room_qr.png` which is gitignored; prints the absolute path and encoded value; encodes the string verbatim; rejects an empty value with exit 2). Added `qrcode[pil]>=8,<9` to `requirements.txt` and `opencv-python>=4.10,<5` to `requirements-dev.txt`. Installed into the local venv only; no PNG committed. | `tests/test_make_qr.py::test_generated_qr_round_trips_through_opencv` (real OpenCV `QRCodeDetector` decode equals the input), `test_cli_writes_output_and_prints_path_and_value`, `test_default_output_is_gitignored_captures_dir`, `test_empty_value_is_rejected`. | `c792676` |
+| Emulator camera setup | Added `tools/discovery/camera_setup.sh` (idempotent; sets `hw.camera.back = webcam0` in `~/.android/avd/spin-discovery.avd/config.ini`; refuses any AVD other than `spin-discovery` — including an explicit `SPIN_AVD_NAME`; dedupes/appends the key; `--dry-run`; lists host webcams with `emulator -webcam-list` when available; never starts an emulator; prints the manual `-camera-back webcam0` launch equivalent if the AVD is running). | `tests/test_camera_setup.py` (5 tests): sets + idempotent, dry-run changes nothing, refuses other AVD, missing config fails clearly, appends and deduplicates. | `c792676` |
+| Capture quickstart + QR section | `tools/discovery/README.md`: new "Capture quickstart" at the top (5 numbered steps: `tools/discovery/.venv/bin/python tools/discovery/make_qr.py`, `camera_setup.sh`, `npm run discover -- --cleanup && npm run discover -- --no-monitor`, login pause: scan QR + let room view load + no pay/card/start + Enter, review `captures/SUMMARY.md` and type `share`; plus the later busy-window full `npm run discover` with monitoring) and "Scanning the QR into the emulator" (phone displays `room_qr.png`, Mac webcam points at it, one-time `spin-discovery`-only camera change, `-camera-back webcam0` note). Files table and requirements note updated. | Doc review; links resolve to `docs/discovery/qr-flow.md`. | `c792676` |
+| QR flow static notes | Added `docs/discovery/qr-flow.md`: from the existing jadx output (`com.tti.kiosofthercules`), `MainActivity.onActivityResult` (request 49374) parses the decoded string, 16-char value → `i0`/`j0` → `L4(2)` → `api/token/get` → Bluetooth search dialog → vend flow (`/api/app_trans/vendmoney`); `api/rooms/status` is called only from `RoomsActivity` → `RoomStatusActivity` (legacy path) and `api/rooms/room_status` from `NewRoomStatusActivity`, chosen by `LAUNDRY_PORTAL_VERSION` — no room-status call is reached from a QR scan. Notes only; no code added. | Static source review only; no live verification. | `c792676` |
+| Repo checks | Touched no app code; confirmed `npm run build` and `npm run typecheck` still pass; `shellcheck tools/discovery/*.sh` clean; discovery pytest passes. | `npm run build`, `npm run typecheck`, `shellcheck`, `pytest tools/discovery/tests -q`. | `c792676` |
+
+**Skipped / not done in this pass:** no emulator, vendor app, `npm run discover`,
+or capture (explicitly out of scope), so `make_qr.py`'s PNG has not been scanned
+by the vendor app, the AVD camera change has not been exercised by a real
+emulator, and the static QR notes are not confirmed against live traffic.
+`tools/discovery/.venv` lives in the primary checkout, not this worktree, so
+tests were run with `/Users/sormazi/spin-laundry/tools/discovery/.venv/bin/python`
+(after installing `qrcode[pil]`, `pillow`, and `opencv-python` there). A plain
+`npm install --offline` was needed in this worktree (no `node_modules`) to run
+build/typecheck; the resulting one-line `package-lock.json` change was reverted.
+The full room-status version routing (`LAUNDRY_PORTAL_VERSION`) and the exact
+QR payload format (`<...>` vs plain digits) could not be determined statically.
+
 ## Discovery automation
 
 `npm run discover` (wrapper for `tools/discovery/discover.sh`) replaces the
@@ -496,6 +522,15 @@ Ambiguities resolved during the build (change any of these if you disagree):
 - **Share cleanup semantics.** `share_summary.py` now builds the commit with a temporary index so the checked-out branch, index, and working tree are untouched at the end (it never runs `git checkout` or `git add`), removes the temporary summary branch on push failure, and stages only the relative summary paths. `--no-push` returns 0 because a local branch is a valid outcome.
 - **Stale-process safety.** `discover.sh --cleanup` only stops a PID from `.state/mitmdump.pid` when `ps -p` shows a command line containing `mitmdump`, and only clears `http_proxy` on a serial that resolves to the `spin-discovery` AVD; it exits 3 if a live `.lock` indicates another discovery run.
 - **SELinux for the cert overlay.** `install_cert.sh` calls `setenforce 0` on the discovery emulator right after `adb root` and before mounting the tmpfs; this is per-session (re-applied on each run, resets on reboot) and is logged with before/after `getenforce`. No other device is touched because the script refuses non-`spin-discovery` AVDs.
+
+### Capture prep decisions
+
+- **QR encoding is verbatim.** `make_qr.py` encodes the positional argument exactly as given (the 16-digit value is not split, padded, or wrapped). Error correction `M`, box size 12, border 4 so it stays scannable from a webcam; output defaults to `tools/discovery/captures/room_qr.png` (gitignored). `qrcode[pil]` lives in `requirements.txt` (runtime); `opencv-python` only in `requirements-dev.txt` (test decode), so live capture does not need OpenCV.
+- **Camera mode is the AVD config, not a launch flag.** `camera_setup.sh` writes `hw.camera.back = webcam0` into `spin-discovery`'s `config.ini` (idempotent: one canonical line, deduped, appended if absent), so `npm run discover`'s existing boot command picks it up with no code change. `-camera-back webcam0` is documented as the manual/restart equivalent. The script refuses any AVD name other than `spin-discovery` even when `SPIN_AVD_NAME` is set, never starts or kills an emulator, and prints a restart hint if `spin-discovery` is already running.
+- **`webcam0` is the default back camera; `webcam1` is the Mac's second listed camera.** On this Mac `emulator -webcam-list` lists FaceTime HD as `webcam0` and iPhone Camera as `webcam1`; `SPIN_CAMERA_BACK` overrides the label if needed. The vendor scanner uses the back camera (`OpenCameraInterface` chooses `facing == BACK`), so only `hw.camera.back` matters.
+- **QR scan is not the room-status path in this build (static finding).** The decompiled `com.tti.kiosofthercules` QR handler (`MainActivity.onActivityResult`, request 49374) takes a 16-char value as a machine label fragment and runs the token → Bluetooth-search → vend flow (`api/token/get`, `/api/app_trans/vendmoney`); it never calls `api/rooms/status`. `api/rooms/status` is only reached via `RoomsActivity` → `RoomStatusActivity` (legacy path), while `api/rooms/room_status` is used by `NewRoomStatusActivity`; which screen is shown depends on the location's `LAUNDRY_PORTAL_VERSION`. The quickstart still describes scanning the QR (per the user's plan) with the Room status tab as the fallback, and `docs/discovery/qr-flow.md` records the caveat. The QR payload may need `<16 digits>` (the `MainActivity2` parser requires angle brackets); `make_qr.py` accepts either verbatim.
+- **No new code calls the vendor.** `docs/discovery/qr-flow.md` is notes only; no Spin code calls vendor endpoints, launches intents, or replicates encryption/auth.
+- **Worktree venv dependency.** This worktree has no `tools/discovery/.venv` (gitignored; the primary checkout holds the one the pipeline uses). Tests were run against `/Users/sormazi/spin-laundry/tools/discovery/.venv` after installing `qrcode`, `pillow`, and `opencv-python` there; `npm run test:discovery` falls back to `python3 -m pytest` when no local venv exists.
 
 ## Next 5 recommended tasks
 
