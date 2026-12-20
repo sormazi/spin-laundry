@@ -98,6 +98,54 @@ def test_deny_dialog_blocks_screen() -> None:
         assert candidates == []
 
 
+def test_clickable_container_with_child_pay_is_blocked() -> None:
+    root = fixture("container_pay.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "blocked"
+    assert blocking is not None
+    assert "Pay $2.25" in blocking["text"]
+    assert candidates == []
+    denied = crawl.denied_controls(root)
+    assert len(denied) == 1
+    assert denied[0].subtree_label() == "Pay $2.25"
+
+
+def test_clickable_container_with_child_start_cycle_is_blocked() -> None:
+    root = fixture("container_start_cycle.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "blocked"
+    assert blocking is not None
+    assert "Start Cycle" in blocking["text"]
+    assert candidates == []
+
+
+def test_content_desc_only_child_add_funds_is_blocked() -> None:
+    root = fixture("container_add_funds_desc.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "blocked"
+    assert blocking is not None
+    assert "Add funds" in blocking["text"]
+    assert candidates == []
+
+
+def test_resource_id_only_pay_child_is_blocked() -> None:
+    root = fixture("container_pay_rid.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "blocked"
+    assert blocking is not None
+    assert candidates == []
+    assert crawl.denied_controls(root)
+
+
+def test_positive_control_washer_available_child_stays_candidate() -> None:
+    root = fixture("container_washer_available.xml")
+    status, blocking, candidates = crawl.evaluate_screen(root)
+    assert status == "ok"
+    assert blocking is None
+    assert [node.subtree_label() for node in candidates] == ["Washer 3 · Available"]
+    assert crawl.denied_controls(root) == []
+
+
 def test_text_fields_are_never_candidates() -> None:
     xml = """<?xml version="1.0"?>
     <hierarchy><node class="android.widget.EditText" package="com.example.laundry"
@@ -211,7 +259,11 @@ def test_dry_run_makes_no_taps_and_reports_each(tmp_path: Path) -> None:
     assert real_taps == []
     assert result["taps"] >= len(would_taps)
     assert result["taps"] == len(
-        [e for e in entries if e.get("event") == "tap"]
+        [
+            e
+            for e in entries
+            if e.get("event") == "tap" and e.get("action") != "skip"
+        ]
     )
 
 

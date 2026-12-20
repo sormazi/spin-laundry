@@ -103,8 +103,16 @@ def _normalize(text: str) -> str:
     return " ".join((text or "").split()).lower()
 
 
-def _contains_phrase(text: str, phrase: str) -> bool:
+def _match_normalize(text: str) -> str:
+    """Normalize text for safety matching, including resource-id separators."""
     lowered = _normalize(text)
+    if not lowered:
+        return ""
+    return " ".join(re.sub(r"[_\-./:]+", " ", lowered).split())
+
+
+def _contains_phrase(text: str, phrase: str) -> bool:
+    lowered = _match_normalize(text)
     if not lowered:
         return False
     if " " in phrase:
@@ -254,6 +262,26 @@ class Node:
             if node.label and not node.is_editable()
         ]
 
+    def subtree_label(self) -> str:
+        """Visible text/description of this node and all non-editable descendants."""
+        return " ".join(t for t in self.collect_texts() if t).strip()
+
+    def subtree_deny_text(self) -> str:
+        """Text, content-descriptions and resource-ids for deny checks.
+
+        Editable text is deliberately excluded so credentials are never read.
+        Resource-ids are included so a clickable container whose id says
+        ``pay_button`` is blocked even when its label is empty.
+        """
+        parts = [t for t in self.collect_texts() if t]
+        for node in self.walk():
+            if node.rid:
+                parts.append(node.rid)
+        return " ".join(parts).strip()
+
+    def is_denied(self) -> bool:
+        return matches_deny(self.subtree_deny_text())
+
 
 def _build_node(element: ET.Element, parent: Optional[Node]) -> Node:
     node = Node(dict(element.attrib), parent)
@@ -359,14 +387,22 @@ def derive_screen_name(root: Node, fallback: str = "Screen") -> str:
     return " / ".join(labels)
 
 
+def _is_dialog_container(node: Node) -> bool:
+    cls_l = node.cls.lower()
+    if "dialog" in cls_l or "bottomsheet" in cls_l:
+        return True
+    tokens = re.split(r"[_\-./:]+", node.rid.lower())
+    return any(token in ("dialog", "sheet", "modal") for token in tokens if token)
+
+
 def find_dialog(root: Node) -> Optional[Node]:
-    """Return the dialog container if an alert/dialog is on screen."""
+    """Return a dialog/bottom-sheet container if one is on screen."""
     title_node: Optional[Node] = None
     dialog_node: Optional[Node] = None
     for node in root.walk():
         if title_node is None and node.rid.endswith(":id/alertTitle"):
             title_node = node
-        if dialog_node is None and "AlertDialog" in node.cls:
+        if dialog_node is None and _is_dialog_container(node):
             dialog_node = node
     if dialog_node is not None:
         # Prefer an ancestor that also carries dialog buttons.
@@ -391,42 +427,59 @@ def detect_blocking_dialog(root: Node) -> Optional[Dict[str, str]]:
     if dialog is None:
         return None
     for node in dialog.walk():
-        label = node.label
-        if label and matches_deny(label):
-            return {"text": label, "reason": "deny phrase in dialog"}
+        # Subtree-aware: a dialog/bottom-sheet button label may live in a child.
+        label = " ".join(t for t in node.collect_texts() if t)
+        deny_text = node.subtree_deny_text()
+        if deny_text and matches_deny(deny_text):
+            shown = label or node.rid or node.cls
+            return {"text": shown, "reason": "deny phrase in dialog/bottom sheet"}
     return None
+
+
+def denied_controls(root: Node) -> List[Node]:
+    """Clickable/enabled controls that must never be tapped (subtree-aware)."""
+    denied: List[Node] = []
+    for node in root.walk():
+        if not node.clickable or not node.enabled:
+            continue
+        if node.is_editable() or any(child.is_editable() for child in node.descendants()):
+            continue
+        if node.is_denied():
+            denied.append(node)
+    return denied
 
 
 def evaluate_screen(
     root: Node,
 ) -> Tuple[str, Optional[Dict[str, str]], List[Node]]:
-    """Return (status, blocking_dialog, candidates) for one screen."""
+    """Return (status, blocking_dialog, candidates) for one screen.
+
+    Deny-before-allow is enforced per candidate on the candidate's whole
+    subtree (text, content-desc and resource-ids), with no list/allow bypass.
+    Dialogs and bottom sheets containing a deny phrase always block the screen.
+    """
     blocking = detect_blocking_dialog(root)
     if blocking is not None:
         return "blocked", blocking, []
+    denied = denied_controls(root)
     screen_text = " ".join(root.collect_texts())
     list_items = [
         node
         for node in root.walk()
         if node.clickable
         and node.enabled
-        and node.label
+        and node.subtree_label()
         and not node.is_editable()
         and any(ancestor.scrollable for ancestor in _ancestors(node))
     ]
     context = " ".join(
         [screen_text]
-        + [node.label for node in root.walk() if node.clickable and matches_allow(node.label)]
+        + [
+            node.subtree_label()
+            for node in root.walk()
+            if node.clickable and matches_allow(node.subtree_label())
+        ]
     )
-    non_item_allowed = any(
-        _allowed(node.label, context)
-        for node in root.walk()
-        if node.clickable and node.enabled and node.label and node not in list_items
-    )
-    # A screen whose only visible text is deny material (and which has no
-    # allowlisted button) is treated as denied: list items are not tapped and
-    # any deny label is skipped. Known room/list screens stay open.
-    screen_denied = matches_deny(screen_text) and not list_items and not non_item_allowed
     candidates: List[Tuple[int, int, Node]] = []
     order = 0
     for node in root.walk():
@@ -434,42 +487,50 @@ def evaluate_screen(
             continue
         if node.is_editable() or any(child.is_editable() for child in node.descendants()):
             continue
-        label = node.label
+        # Prefer tapping specific clickable children over a wrapping container.
+        if any(child.clickable for child in node.descendants()):
+            continue
+        # Subtree-aware label: a clickable container with no own text inherits
+        # its child TextView's text so it cannot pose as a safe scroll-list row.
+        label = " ".join(t for t in node.collect_texts() if t)
         if not label:
-            if any(child.clickable for child in node.descendants()):
-                continue  # container; tap its clickable children instead
             continue
-        if screen_denied and matches_deny(label):
+        # Deny check runs on every candidate; never bypass for lists/allowlist.
+        if node.is_denied():
             continue
-        in_scroll = any(
-            ancestor.scrollable for ancestor in _ancestors(node)
-        )
-        decision = ""
-        if matches_deny(label):
-            decision = ""
-        elif matches_allow(label):
+        in_scroll = any(ancestor.scrollable for ancestor in _ancestors(node))
+        if matches_allow(label):
             decision = "allowlist"
-        elif in_scroll and not screen_denied:
+        elif in_scroll:
             decision = "scroll-list"
-        elif _allowed(label, context) and not screen_denied:
+        elif _allowed(label, context):
             decision = "allowlist"
         else:
             continue
-        if decision:
-            if node.checked:
-                continue
-            candidates.append((0 if decision == "allowlist" else 1, order, node))
-            order += 1
+        if node.checked:
+            continue
+        candidates.append((0 if decision == "allowlist" else 1, order, node))
+        order += 1
     candidates.sort(key=lambda item: (item[0], item[1]))
     # De-duplicate by label + selector.
     seen = set()
     unique: List[Node] = []
     for _, _, node in candidates:
-        key = (node.label, node.rid, node.attrib.get("bounds", ""))
+        key = (node.subtree_label(), node.rid, node.attrib.get("bounds", ""))
         if key in seen:
             continue
         seen.add(key)
         unique.append(node)
+    if not unique and denied:
+        first = denied[0]
+        return (
+            "blocked",
+            {
+                "text": first.subtree_label() or first.rid or first.cls,
+                "reason": "deny phrase in interactive element",
+            },
+            [],
+        )
     return "ok", None, unique
 
 
@@ -896,6 +957,17 @@ class Crawler:
                         "candidates": [_candidate_selector(node) for node in candidates],
                     }
                 )
+                for denied_node in denied_controls(root):
+                    self.skipped_count += 1
+                    self._log(
+                        {
+                            "event": "tap",
+                            "action": "skip",
+                            "selector": _candidate_selector(denied_node),
+                            "label": denied_node.subtree_label(),
+                            "reason": "blocked: deny phrase",
+                        }
+                    )
             if status == "blocked":
                 blocked_screens += 1
                 self._log(
@@ -968,8 +1040,9 @@ class Crawler:
                     self._log({"event": "max_taps_reached", "max_taps": self.max_taps})
                     break
                 selector = _candidate_selector(node)
-                decision = "allowlist" if matches_allow(node.label) else "scroll-list"
-                if matches_deny(node.label):
+                label = node.subtree_label()
+                decision = "allowlist" if matches_allow(label) else "scroll-list"
+                if node.is_denied():
                     self.skipped_count += 1
                     self._log(
                         {
