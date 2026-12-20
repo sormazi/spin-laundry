@@ -65,12 +65,26 @@ function MachineSection({
       </div>
       <div
         className="machine-grid"
-        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        style={
+          {
+            '--machine-columns': Math.min(columns, 2),
+            '--machine-columns-wide': columns,
+          } as CSSProperties
+        }
       >
-        {machines.map((machine) => {
-          const style: CSSProperties = {
+        {machines.map((machine, index) => {
+          const mobileColumns = Math.min(columns, 2);
+          const wideStyle: CSSProperties = {
             gridColumn: machine.positionX + 1,
             gridRow: machine.positionY - minY + 1,
+          };
+          const style: CSSProperties = {
+            ...( {
+              ['--machine-mobile-column' as string]: `${(machine.positionX % mobileColumns) + 1} / span 1`,
+              ['--machine-mobile-row' as string]: `${Math.floor(index / mobileColumns) + 1} / span 1`,
+              ['--machine-wide-column' as string]: `${wideStyle.gridColumn} / span 1`,
+              ['--machine-wide-row' as string]: `${wideStyle.gridRow} / span 1`,
+            } as CSSProperties),
           };
           return (
             <MachineCard
@@ -339,7 +353,7 @@ export function RoomPage({ roomId, config }: RoomPageProps) {
             />
 
             <p className="page-footnote">
-              Tap any machine for status reports and the vendor payment link. Spin never handles
+              Tap any machine for student reports and the vendor payment link. Spin never handles
               payments. <a href="#/about">How your data works</a>
             </p>
 
