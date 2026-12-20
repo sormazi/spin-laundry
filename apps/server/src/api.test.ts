@@ -13,8 +13,8 @@ import { parseEnv, type Env } from './env.js';
 const DEVICE_A = '11111111-1111-4111-8111-111111111111';
 const DEVICE_B = '22222222-2222-4222-8222-222222222222';
 const DEVICE_C = '33333333-3333-4333-8333-333333333333';
-const ROOM = 'waverly-garden';
-const MACHINE = 'waverly-garden-w1';
+const ROOM = '400-broome-laundry';
+const MACHINE = '400-broome-laundry-w26';
 
 const openApps: FastifyInstance[] = [];
 afterEach(async () => {
@@ -81,7 +81,7 @@ describe('health, buildings, and room status', () => {
     expect(simulated).toMatchObject({
       enabled: true,
       lastResult: 'ok',
-      observationCount: 60,
+      observationCount: 12,
       consecutiveFailures: 0,
       lastError: null,
     });
@@ -94,22 +94,22 @@ describe('health, buildings, and room status', () => {
     const response = await app.inject({ method: 'GET', url: '/api/buildings' });
     expect(response.statusCode).toBe(200);
     const body = response.json();
-    expect(body.buildings).toHaveLength(3);
+    expect(body.buildings).toHaveLength(1);
     const roomCount = body.buildings.reduce(
       (sum: number, b: { rooms: unknown[] }) => sum + b.rooms.length,
       0,
     );
-    expect(roomCount).toBe(5);
+    expect(roomCount).toBe(1);
     const garden = body.buildings
       .flatMap((b: { rooms: { id: string }[] }) => b.rooms)
       .find((r: { id: string }) => r.id === ROOM);
     expect(garden).toEqual({
       id: ROOM,
-      buildingId: 'waverly',
-      name: 'Garden Level Laundry',
-      floor: 'G',
-      washerCount: 4,
-      dryerCount: 4,
+      buildingId: '400-broome-street',
+      name: 'Laundry Room',
+      floor: 'B1',
+      washerCount: 6,
+      dryerCount: 6,
     });
   });
 
@@ -119,12 +119,12 @@ describe('health, buildings, and room status', () => {
     const status = await getRoom(app);
     expect(status.room).toEqual({
       id: ROOM,
-      buildingId: 'waverly',
-      buildingName: 'Waverly House',
-      name: 'Garden Level Laundry',
-      floor: 'G',
+      buildingId: '400-broome-street',
+      buildingName: '400 Broome Street',
+      name: 'Laundry Room',
+      floor: 'B1',
     });
-    expect(status.machines).toHaveLength(8);
+    expect(status.machines).toHaveLength(12);
     expect(status.serverTime).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     for (const machine of status.machines) {
       expect(machine.source).toBe('simulated');
@@ -134,16 +134,16 @@ describe('health, buildings, and room status', () => {
         expect(machine.estimatedEndAt).not.toBeNull();
       }
     }
-    expect(status.machines.filter((m) => m.type === 'washer')).toHaveLength(4);
-    expect(status.machines.filter((m) => m.type === 'dryer')).toHaveLength(4);
+    expect(status.machines.filter((m) => m.type === 'washer')).toHaveLength(6);
+    expect(status.machines.filter((m) => m.type === 'dryer')).toHaveLength(6);
     for (const type of ['washer', 'dryer'] as const) {
       const counts = status.counts[type];
-      expect(counts.total).toBe(4);
-      expect(counts.free + counts.inUse + counts.finishing + counts.broken + counts.unknown).toBe(4);
+      expect(counts.total).toBe(6);
+      expect(counts.free + counts.inUse + counts.finishing + counts.broken + counts.unknown).toBe(6);
     }
     // Washers are ordered before dryers and by grid position within each type.
-    expect(status.machines.slice(0, 4).every((m) => m.type === 'washer')).toBe(true);
-    expect(status.machines.slice(4).every((m) => m.type === 'dryer')).toBe(true);
+    expect(status.machines.slice(0, 6).every((m) => m.type === 'washer')).toBe(true);
+    expect(status.machines.slice(6).every((m) => m.type === 'dryer')).toBe(true);
   });
 
   it('returns 404 for an unknown room', async () => {
@@ -173,7 +173,7 @@ describe('STATUS_SOURCES=hercules with no Hercules env', () => {
     });
 
     const status = await getRoom(app);
-    expect(status.machines).toHaveLength(8);
+    expect(status.machines).toHaveLength(12);
     for (const machine of status.machines) {
       expect(machine).toMatchObject({
         state: 'unknown',
@@ -183,8 +183,8 @@ describe('STATUS_SOURCES=hercules with no Hercules env', () => {
         confidence: null,
       });
     }
-    expect(status.counts.washer).toMatchObject({ free: 0, total: 4, unknown: 4 });
-    expect(status.counts.dryer).toMatchObject({ free: 0, total: 4, unknown: 4 });
+    expect(status.counts.washer).toMatchObject({ free: 0, total: 6, unknown: 6 });
+    expect(status.counts.dryer).toMatchObject({ free: 0, total: 6, unknown: 6 });
   });
 
   it('ignores simulated history when simulated is disabled', async () => {
@@ -258,7 +258,7 @@ describe('student reports', () => {
     );
     await app.spin.poller.pollDue();
 
-    // waverly-garden-w1 is a 35-minute washer in the seed file.
+    // 400-broome-laundry-w26 is a 60-minute washer in the seed file.
     const response = await app.inject({
       method: 'POST',
       url: `/api/machines/${MACHINE}/reports`,
@@ -273,19 +273,19 @@ describe('student reports', () => {
     expect(machine).toMatchObject({
       state: 'in_use',
       source: 'report',
-      estimatedEndAt: '2025-03-12T18:35:00.000Z',
+      estimatedEndAt: '2025-03-12T19:00:00.000Z',
     });
 
-    // 31 minutes later, 4 minutes remain: still the report override, shown as finishing.
-    current = new Date('2025-03-12T18:31:00.000Z');
+    // 56 minutes later, 4 minutes remain: still the report override, shown as finishing.
+    current = new Date('2025-03-12T18:56:00.000Z');
     const finishing = await getRoom(app);
     const targetFinishing = finishing.machines.find((m) => m.id === MACHINE)!;
     expect(targetFinishing.state).toBe('finishing');
     expect(targetFinishing.source).toBe('report');
-    expect(targetFinishing.estimatedEndAt).toBe('2025-03-12T18:35:00.000Z');
+    expect(targetFinishing.estimatedEndAt).toBe('2025-03-12T19:00:00.000Z');
 
     // Past the estimated end, fresh automation wins again.
-    current = new Date('2025-03-12T18:36:00.000Z');
+    current = new Date('2025-03-12T19:01:00.000Z');
     await app.spin.poller.pollDue();
     const after = await getRoom(app);
     expect(after.machines.find((m) => m.id === MACHINE)?.source).toBe('simulated');

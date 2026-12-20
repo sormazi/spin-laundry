@@ -10,7 +10,7 @@ out of the box. A vendor integration point (`HerculesSource`) is stubbed and
 ready for real API details gathered with [`tools/discovery/`](tools/discovery/README.md).
 
 > The included buildings, rooms, and machines are **fictional**. Replace
-> `apps/server/seed/locations.json` with real data when ready.
+> `apps/server/seed/locations.json` now contains the real 400 Broome Street room.
 
 ## Quick start
 
@@ -123,7 +123,7 @@ anonymous UUID header `X-Device-Id` generated and stored by the browser.
 ## Seed data
 
 `apps/server/seed/locations.json` defines buildings, rooms, and machines
-(3 fictional halls, 5 rooms, 60 machines by default) and is validated by
+(400 Broome Street: 1 building, 1 room, 12 machines) and is validated by
 `packages/shared/src/seed.ts`. See [`apps/server/seed/README.md`](apps/server/seed/README.md)
 for the schema, an example, and how `external_id` maps machines to the vendor.
 
@@ -153,7 +153,7 @@ stages, flags, and troubleshooting.
 apps/
   server/          Fastify API, SQLite + migrations, poller, sources, push, watches
     migrations/    plain SQL schema migrations (001_init.sql)
-    seed/          fictional locations.json + schema docs
+    seed/          real 400 Broome Street locations.json + schema docs
     src/           TypeScript source (sources/ holds simulated, hercules, report)
   web/             Vite + React + TypeScript PWA (pages, components, hooks, sw.ts)
 packages/

@@ -111,9 +111,9 @@ function readWatch(db: Db, id: string): WatchDbRow {
 describe('WatchService next_free', () => {
   it('fires only once a matching machine becomes free, then marks the watch fired', async () => {
     const { db, watches, sent, now, setNow } = setup();
-    const roomId = 'waverly-garden';
+    const roomId = '400-broome-laundry';
     const washers = machinesInRoom(db, roomId, 'washer');
-    expect(washers).toHaveLength(4);
+    expect(washers).toHaveLength(6);
 
     // Everything is busy at first.
     insertObservations(
@@ -149,7 +149,7 @@ describe('WatchService next_free', () => {
       title: 'A washer is free',
       url: `/#/room/${roomId}`,
     });
-    expect(sent[0]!.payload.body).toContain('Garden Level Laundry');
+    expect(sent[0]!.payload.body).toContain('Laundry Room');
     expect(readWatch(db, 'watch-next-free').fired_at).toBe(now().toISOString());
 
     // Evaluating again does not double-notify.
@@ -159,7 +159,7 @@ describe('WatchService next_free', () => {
 
   it('does not fire on a stale or finishing-only room', async () => {
     const { db, watches, sent, now } = setup();
-    const washers = machinesInRoom(db, 'waverly-garden', 'washer');
+    const washers = machinesInRoom(db, '400-broome-laundry', 'washer');
     // Ending in 2 minutes => resolver shows finishing, not free.
     insertObservations(
       db,
@@ -168,7 +168,7 @@ describe('WatchService next_free', () => {
     insertWatch(db, {
       id: 'watch-finishing',
       kind: 'next_free',
-      roomId: 'waverly-garden',
+      roomId: '400-broome-laundry',
       machineType: 'washer',
       createdAt: now(),
     });
@@ -180,7 +180,7 @@ describe('WatchService next_free', () => {
 describe('WatchService cycle_done', () => {
   it('waits for the watched machine to resolve free, then notifies once', async () => {
     const { db, watches, sent, now, setNow } = setup();
-    const machine = machinesInRoom(db, 'waverly-garden', 'washer')[0]!;
+    const machine = machinesInRoom(db, '400-broome-laundry', 'washer')[0]!;
     insertWatch(db, {
       id: 'watch-cycle',
       deviceId: 'device-2',
@@ -205,7 +205,7 @@ describe('WatchService cycle_done', () => {
     expect(sent[0]!.deviceId).toBe('device-2');
     expect(sent[0]!.payload.title).toBe('Your laundry is done');
     expect(sent[0]!.payload.body).toContain(machine.label);
-    expect(sent[0]!.payload.url).toBe('/#/room/waverly-garden');
+    expect(sent[0]!.payload.url).toBe('/#/room/400-broome-laundry');
     expect(readWatch(db, 'watch-cycle').fired_at).toBe(now().toISOString());
 
     expect((await watches.evaluateDue()).fired).toBe(0);
@@ -214,7 +214,7 @@ describe('WatchService cycle_done', () => {
 
   it('fires a started-report cycle_done watch when the report override expires and automation frees the machine', async () => {
     const { db, watches, sent, now, setNow } = setup();
-    const machine = machinesInRoom(db, 'waverly-garden', 'washer')[0]!;
+    const machine = machinesInRoom(db, '400-broome-laundry', 'washer')[0]!;
     insertWatch(db, {
       id: 'watch-report-cycle',
       kind: 'cycle_done',

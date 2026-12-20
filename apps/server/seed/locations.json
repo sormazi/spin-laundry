@@ -2,593 +2,121 @@
   "schema_version": 1,
   "buildings": [
     {
-      "id": "waverly",
-      "name": "Waverly House",
+      "id": "400-broome-street",
+      "name": "400 Broome Street",
       "rooms": [
         {
-          "id": "waverly-garden",
-          "name": "Garden Level Laundry",
-          "floor": "G",
+          "id": "400-broome-laundry",
+          "name": "Laundry Room",
+          "floor": "B1",
           "machines": [
             {
-              "id": "waverly-garden-w1",
+              "id": "400-broome-laundry-w26",
               "type": "washer",
-              "label": "W1",
-              "cycle_minutes": 35,
+              "label": "W26",
+              "cycle_minutes": 60,
               "external_id": null,
               "position_x": 0,
               "position_y": 0
             },
             {
-              "id": "waverly-garden-w2",
+              "id": "400-broome-laundry-w27",
               "type": "washer",
-              "label": "W2",
-              "cycle_minutes": 35,
+              "label": "W27",
+              "cycle_minutes": 60,
               "external_id": null,
               "position_x": 1,
               "position_y": 0
             },
             {
-              "id": "waverly-garden-w3",
+              "id": "400-broome-laundry-w28",
               "type": "washer",
-              "label": "W3",
-              "cycle_minutes": 35,
+              "label": "W28",
+              "cycle_minutes": 60,
               "external_id": null,
               "position_x": 2,
               "position_y": 0
             },
             {
-              "id": "waverly-garden-w4",
+              "id": "400-broome-laundry-w29",
               "type": "washer",
-              "label": "W4",
-              "cycle_minutes": 35,
+              "label": "W29",
+              "cycle_minutes": 60,
               "external_id": null,
               "position_x": 3,
               "position_y": 0
             },
             {
-              "id": "waverly-garden-d1",
-              "type": "dryer",
-              "label": "D1",
-              "cycle_minutes": 50,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-garden-d2",
-              "type": "dryer",
-              "label": "D2",
-              "cycle_minutes": 50,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-garden-d3",
-              "type": "dryer",
-              "label": "D3",
-              "cycle_minutes": 50,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-garden-d4",
-              "type": "dryer",
-              "label": "D4",
-              "cycle_minutes": 50,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 4
-            }
-          ]
-        },
-        {
-          "id": "waverly-upper",
-          "name": "Upper Class Laundry",
-          "floor": "3",
-          "machines": [
-            {
-              "id": "waverly-upper-w1",
+              "id": "400-broome-laundry-w30",
               "type": "washer",
-              "label": "W1",
-              "cycle_minutes": 34,
+              "label": "W30",
+              "cycle_minutes": 60,
               "external_id": null,
-              "position_x": 0,
+              "position_x": 4,
               "position_y": 0
             },
             {
-              "id": "waverly-upper-w2",
+              "id": "400-broome-laundry-w31",
               "type": "washer",
-              "label": "W2",
-              "cycle_minutes": 34,
+              "label": "W31",
+              "cycle_minutes": 60,
               "external_id": null,
-              "position_x": 1,
+              "position_x": 5,
               "position_y": 0
             },
             {
-              "id": "waverly-upper-w3",
-              "type": "washer",
-              "label": "W3",
-              "cycle_minutes": 34,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 0
-            },
-            {
-              "id": "waverly-upper-w4",
-              "type": "washer",
-              "label": "W4",
-              "cycle_minutes": 34,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 0
-            },
-            {
-              "id": "waverly-upper-w5",
-              "type": "washer",
-              "label": "W5",
-              "cycle_minutes": 34,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 1
-            },
-            {
-              "id": "waverly-upper-d1",
+              "id": "400-broome-laundry-d26",
               "type": "dryer",
-              "label": "D1",
-              "cycle_minutes": 52,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-upper-d2",
-              "type": "dryer",
-              "label": "D2",
-              "cycle_minutes": 52,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-upper-d3",
-              "type": "dryer",
-              "label": "D3",
-              "cycle_minutes": 52,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-upper-d4",
-              "type": "dryer",
-              "label": "D4",
-              "cycle_minutes": 52,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 4
-            },
-            {
-              "id": "waverly-upper-d5",
-              "type": "dryer",
-              "label": "D5",
-              "cycle_minutes": 52,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 5
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "lafayette",
-      "name": "Lafayette Commons",
-      "rooms": [
-        {
-          "id": "lafayette-lower",
-          "name": "Lower Level Laundry",
-          "floor": "LL",
-          "machines": [
-            {
-              "id": "lafayette-lower-w1",
-              "type": "washer",
-              "label": "W1",
-              "cycle_minutes": 36,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 0
-            },
-            {
-              "id": "lafayette-lower-w2",
-              "type": "washer",
-              "label": "W2",
-              "cycle_minutes": 36,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 0
-            },
-            {
-              "id": "lafayette-lower-w3",
-              "type": "washer",
-              "label": "W3",
-              "cycle_minutes": 36,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 0
-            },
-            {
-              "id": "lafayette-lower-w4",
-              "type": "washer",
-              "label": "W4",
-              "cycle_minutes": 36,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 0
-            },
-            {
-              "id": "lafayette-lower-w5",
-              "type": "washer",
-              "label": "W5",
-              "cycle_minutes": 36,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 1
-            },
-            {
-              "id": "lafayette-lower-w6",
-              "type": "washer",
-              "label": "W6",
-              "cycle_minutes": 36,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 1
-            },
-            {
-              "id": "lafayette-lower-d1",
-              "type": "dryer",
-              "label": "D1",
+              "label": "D26",
               "cycle_minutes": 54,
               "external_id": null,
               "position_x": 0,
               "position_y": 4
             },
             {
-              "id": "lafayette-lower-d2",
+              "id": "400-broome-laundry-d27",
               "type": "dryer",
-              "label": "D2",
+              "label": "D27",
               "cycle_minutes": 54,
               "external_id": null,
               "position_x": 1,
               "position_y": 4
             },
             {
-              "id": "lafayette-lower-d3",
+              "id": "400-broome-laundry-d28",
               "type": "dryer",
-              "label": "D3",
+              "label": "D28",
               "cycle_minutes": 54,
               "external_id": null,
               "position_x": 2,
               "position_y": 4
             },
             {
-              "id": "lafayette-lower-d4",
+              "id": "400-broome-laundry-d29",
               "type": "dryer",
-              "label": "D4",
+              "label": "D29",
               "cycle_minutes": 54,
               "external_id": null,
               "position_x": 3,
               "position_y": 4
             },
             {
-              "id": "lafayette-lower-d5",
+              "id": "400-broome-laundry-d30",
               "type": "dryer",
-              "label": "D5",
+              "label": "D30",
               "cycle_minutes": 54,
               "external_id": null,
-              "position_x": 0,
-              "position_y": 5
+              "position_x": 4,
+              "position_y": 4
             },
             {
-              "id": "lafayette-lower-d6",
+              "id": "400-broome-laundry-d31",
               "type": "dryer",
-              "label": "D6",
+              "label": "D31",
               "cycle_minutes": 54,
               "external_id": null,
-              "position_x": 1,
-              "position_y": 5
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "palladium",
-      "name": "Palladium Annex",
-      "rooms": [
-        {
-          "id": "palladium-east",
-          "name": "East Wing Laundry",
-          "floor": "2",
-          "machines": [
-            {
-              "id": "palladium-east-w1",
-              "type": "washer",
-              "label": "W1",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-east-w2",
-              "type": "washer",
-              "label": "W2",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-east-w3",
-              "type": "washer",
-              "label": "W3",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-east-w4",
-              "type": "washer",
-              "label": "W4",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-east-w5",
-              "type": "washer",
-              "label": "W5",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-east-w6",
-              "type": "washer",
-              "label": "W6",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-east-w7",
-              "type": "washer",
-              "label": "W7",
-              "cycle_minutes": 32,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-east-d1",
-              "type": "dryer",
-              "label": "D1",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 0,
+              "position_x": 5,
               "position_y": 4
-            },
-            {
-              "id": "palladium-east-d2",
-              "type": "dryer",
-              "label": "D2",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-east-d3",
-              "type": "dryer",
-              "label": "D3",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-east-d4",
-              "type": "dryer",
-              "label": "D4",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-east-d5",
-              "type": "dryer",
-              "label": "D5",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 5
-            },
-            {
-              "id": "palladium-east-d6",
-              "type": "dryer",
-              "label": "D6",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 5
-            },
-            {
-              "id": "palladium-east-d7",
-              "type": "dryer",
-              "label": "D7",
-              "cycle_minutes": 48,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 5
-            }
-          ]
-        },
-        {
-          "id": "palladium-west",
-          "name": "West Wing Laundry",
-          "floor": "4",
-          "machines": [
-            {
-              "id": "palladium-west-w1",
-              "type": "washer",
-              "label": "W1",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-west-w2",
-              "type": "washer",
-              "label": "W2",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-west-w3",
-              "type": "washer",
-              "label": "W3",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-west-w4",
-              "type": "washer",
-              "label": "W4",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 0
-            },
-            {
-              "id": "palladium-west-w5",
-              "type": "washer",
-              "label": "W5",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-west-w6",
-              "type": "washer",
-              "label": "W6",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-west-w7",
-              "type": "washer",
-              "label": "W7",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-west-w8",
-              "type": "washer",
-              "label": "W8",
-              "cycle_minutes": 38,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 1
-            },
-            {
-              "id": "palladium-west-d1",
-              "type": "dryer",
-              "label": "D1",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-west-d2",
-              "type": "dryer",
-              "label": "D2",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-west-d3",
-              "type": "dryer",
-              "label": "D3",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-west-d4",
-              "type": "dryer",
-              "label": "D4",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 4
-            },
-            {
-              "id": "palladium-west-d5",
-              "type": "dryer",
-              "label": "D5",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 0,
-              "position_y": 5
-            },
-            {
-              "id": "palladium-west-d6",
-              "type": "dryer",
-              "label": "D6",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 1,
-              "position_y": 5
-            },
-            {
-              "id": "palladium-west-d7",
-              "type": "dryer",
-              "label": "D7",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 2,
-              "position_y": 5
-            },
-            {
-              "id": "palladium-west-d8",
-              "type": "dryer",
-              "label": "D8",
-              "cycle_minutes": 58,
-              "external_id": null,
-              "position_x": 3,
-              "position_y": 5
             }
           ]
         }

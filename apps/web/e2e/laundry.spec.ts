@@ -8,10 +8,10 @@ const repoRoot = path.resolve(here, '../../..');
 const screenshotsDir = path.join(repoRoot, 'docs', 'screenshots');
 
 const DEVICE_ID = '11111111-1111-4111-8111-111111111111';
-const ROOM_ID = 'waverly-garden';
-const BUILDING_NAME = 'Waverly House';
-const ROOM_NAME = 'Garden Level Laundry';
-const FORCED_MACHINE_ID = 'waverly-garden-w1';
+const ROOM_ID = '400-broome-laundry';
+const BUILDING_NAME = '400 Broome Street';
+const ROOM_NAME = 'Laundry Room';
+const FORCED_MACHINE_ID = '400-broome-laundry-w26';
 
 test('Home -> room -> machine sheet shows state text and countdown', async ({ page, request }) => {
   fs.mkdirSync(screenshotsDir, { recursive: true });
@@ -65,7 +65,7 @@ test('Home -> room -> machine sheet shows state text and countdown', async ({ pa
   await inUseCard.click();
   const sheet = page.locator('[role="dialog"].sheet');
   await expect(sheet).toBeVisible();
-  await expect(page.locator('#sheet-title')).toContainText('W1');
+  await expect(page.locator('#sheet-title')).toContainText('W26');
   await expect(sheet.locator('.state-pill')).toHaveText('In use');
   await expect(page.locator('#sheet-status-line')).toContainText(/\d+:\d{2} left/);
   await expect(sheet.locator('.action-pay')).toContainText('Pay in vendor app');
