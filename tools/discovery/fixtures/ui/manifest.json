@@ -1,0 +1,43 @@
+{
+  "start": "home.xml",
+  "launch_package": "com.example.laundry",
+  "screens": {
+    "home.xml": {
+      "back": "home.xml"
+    },
+    "room.xml": {
+      "back": "home.xml"
+    },
+    "machine.xml": {
+      "back": "room.xml"
+    },
+    "details.xml": {
+      "back": "machine.xml"
+    },
+    "dialog_pay.xml": {
+      "back": "room.xml"
+    },
+    "dialog_pay_title.xml": {
+      "back": "home.xml"
+    },
+    "room_dialog.xml": {
+      "back": "room.xml"
+    }
+  },
+  "transitions": {
+    "home.xml": {
+      "id:com.example.laundry:id/location_item": "room.xml",
+      "id:com.example.laundry:id/location_item_2": "room.xml",
+      "text:Settings": "dialog_pay_title.xml"
+    },
+    "room.xml": {
+      "id:com.example.laundry:id/machine_item": "machine.xml",
+      "id:com.example.laundry:id/history_button": "details.xml"
+    },
+    "machine.xml": {
+      "id:com.example.laundry:id/details_button": "details.xml"
+    },
+    "details.xml": {}
+  },
+  "scroll_transitions": {}
+}

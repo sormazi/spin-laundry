@@ -10,7 +10,7 @@ out of the box. A vendor integration point (`HerculesSource`) is stubbed and
 ready for real API details gathered with [`tools/discovery/`](tools/discovery/README.md).
 
 > The included buildings, rooms, and machines are **fictional**. Replace
-> `apps/server/seed/locations.json` with real data when ready.
+> `apps/server/seed/locations.json` now contains the real 400 Broome Street room.
 
 ## Quick start
 
@@ -49,6 +49,8 @@ values are treated as unset.
 | `npm run seed:validate` | Validates `apps/server/seed/locations.json` against the zod schema. |
 | `npm run seed:reset` | Wipes buildings/rooms/machines (and machine-scoped data) and reseeds from `locations.json`. |
 | `npm run test:discovery` | Runs the Python discovery-toolkit tests (uses `tools/discovery/.venv` if present, else `python3 -m pytest`). |
+| `npm run discover` | Guided, resumable discovery on an Android emulator (`tools/discovery/discover.sh`). See its README; safe to re-run with `--resume` / `--from <stage>`. |
+| `npm run e2e` | Builds everything, starts the production server with a temp DB and simulated data, and runs the Playwright phone-sized UI test (saves screenshots to `docs/screenshots/`). |
 
 ## How status works (short version)
 
@@ -121,7 +123,7 @@ anonymous UUID header `X-Device-Id` generated and stored by the browser.
 ## Seed data
 
 `apps/server/seed/locations.json` defines buildings, rooms, and machines
-(3 fictional halls, 5 rooms, 60 machines by default) and is validated by
+(400 Broome Street: 1 building, 1 room, 12 machines) and is validated by
 `packages/shared/src/seed.ts`. See [`apps/server/seed/README.md`](apps/server/seed/README.md)
 for the schema, an example, and how `external_id` maps machines to the vendor.
 
@@ -130,8 +132,20 @@ for the schema, an example, and how `external_id` maps machines to the vendor.
 `tools/discovery/` is a self-contained macOS + Android-emulator workflow for
 learning the real vendor API shape (redacted capture → `SUMMARY.md`, plus a
 jadx static-analysis fallback) so `mapHerculesResponse` can be completed. It is
-never run by Spin and captures are gitignored. Start with
-[`tools/discovery/README.md`](tools/discovery/README.md).
+never run by Spin and captures are gitignored. Run the guided flow with:
+
+```bash
+npm run discover
+```
+
+Everything is automated except two human moments: signing in to the vendor app
+in the emulator window, and reviewing `SUMMARY.md` before typing `share`.
+Read-only research on your own account; never pays, adds funds, starts machines,
+changes account settings, or logs out; **no certificate-pinning bypass of any
+kind** (no Frida, no objection, no APK patching/repackaging) — if pinning blocks
+capture it falls back to static analysis and says so in `SUMMARY.md`. See
+[`tools/discovery/README.md`](tools/discovery/README.md) for safety rules,
+stages, flags, and troubleshooting.
 
 ## Project layout
 
@@ -139,7 +153,7 @@ never run by Spin and captures are gitignored. Start with
 apps/
   server/          Fastify API, SQLite + migrations, poller, sources, push, watches
     migrations/    plain SQL schema migrations (001_init.sql)
-    seed/          fictional locations.json + schema docs
+    seed/          real 400 Broome Street locations.json + schema docs
     src/           TypeScript source (sources/ holds simulated, hercules, report)
   web/             Vite + React + TypeScript PWA (pages, components, hooks, sw.ts)
 packages/

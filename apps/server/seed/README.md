@@ -6,7 +6,21 @@ rooms, and machines. The server seeds an empty database from it on first start.
 `packages/shared/src/seed.ts`; `npm run seed:reset` wipes the location tables
 (and machine-scoped observations/reports/watches) and reloads this file.
 
-The shipped data is fictional. Replace it with real residence halls when ready.
+The shipped data is the user's real building: **400 Broome Street** (NYU
+residence), one laundry room (`400-broome-laundry`, basement level `B1`) with
+front-load Maytag/Hercules washers and dryers.
+
+- Confirmed visible machine numbers: **26, 27, 28** (front-load washers and
+  dryers; washer cycle ~60 min, dryer cycle 54 min for $1.00).
+- **Estimate / comment (JSON cannot hold comments):** machine numbers 29–31
+  on each bank (and the opposite-style duplicate numbers) are reasonable
+  placeholders added so the room renders a full grid; replace them once the
+  live capture confirms the actual machine list.
+- `cycle_minutes` is 60 for washers and 54 for dryers, from the posted charges.
+- All `external_id` values are intentionally blank (`null`) with an implicit
+  `// TODO(discovery)` marker: fill them from the live capture later, once the
+  vendor machine ids are known. The server's Hercules source skips unmapped
+  machines until then.
 
 ## Shape
 

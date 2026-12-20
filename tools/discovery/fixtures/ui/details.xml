@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example.laundry" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]">
+    <node index="0" text="Machine details" resource-id="com.example.laundry:id/details_title" class="android.widget.TextView" package="com.example.laundry" content-desc="" clickable="false" enabled="true" bounds="[0,80][1080,180]" />
+    <node index="1" text="Cycle: 36 minutes" resource-id="com.example.laundry:id/cycle_text" class="android.widget.TextView" package="com.example.laundry" content-desc="" clickable="false" enabled="true" bounds="[0,200][1080,280]" />
+    <node index="2" text="Machine status history" resource-id="com.example.laundry:id/history_button" class="android.widget.Button" package="com.example.laundry" content-desc="" clickable="true" enabled="true" bounds="[40,460][1040,580]" />
+    <node index="3" text="Add funds" resource-id="com.example.laundry:id/add_funds_button" class="android.widget.Button" package="com.example.laundry" content-desc="" clickable="true" enabled="true" bounds="[40,640][1040,760]" />
+  </node>
+</hierarchy>

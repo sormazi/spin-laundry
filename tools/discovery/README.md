@@ -6,251 +6,318 @@ written with real data instead of guesses. Spin itself never talks to the vendor
 app or captures your traffic — this toolkit runs only on your Mac and emulator,
 and its captures stay local (`tools/discovery/captures/` is gitignored).
 
-> Only inspect traffic from your own device and accounts, and only use APIs you
-> are authorized to access. **Never open payments, add-funds, checkout, or store
-> screens during capture**, and never enter credentials. The logger skips
-> payment-like requests and redacts secrets, but you are still responsible for
-> reviewing anything you share.
+## Quick start: one command
+
+```bash
+npm run discover
+```
+
+That is the whole guided flow. It runs these stages in order, with a banner and
+progress saved in `tools/discovery/.state/` (gitignored) after each one:
+
+1. **preflight** — checks macOS, CPU arch (Apple Silicon → `arm64-v8a`, Intel →
+   `x86_64`), Homebrew, Android SDK tools (sdkmanager, avdmanager, emulator,
+   adb), mitmproxy, jadx, and the Python toolkit venv. For anything missing it
+   prints the exact install command and asks before running it.
+2. **avd** — creates the `spin-discovery` AVD from Android 13 (API 33) Google
+   APIs (not Google Play), matching your arch, if it does not exist.
+3. **boot** — starts the emulator in a visible window and waits for
+   `sys.boot_completed` (with a timeout and a clear error).
+4. **cert** — `adb root`, runs `setenforce 0` on the `spin-discovery` device
+   only (API 33 Google APIs enforces SELinux and blocks the tmpfs mount; this
+   resets on reboot and is re-applied every run), then installs the mitmproxy CA
+   as a system CA using a tmpfs overlay on `/system/etc/security/cacerts`
+   (preserves existing certs, permissions, and SELinux labels; does not survive
+   reboot, so it is re-applied every run and verified).
+5. **apk** — gets the vendor app onto the emulator. Preference order:
+   already installed → `APK_PATH` or files in `tools/discovery/apk/` (single
+   `.apk`, split APKs via `install-multiple`, or `.xapk`/`.apks` bundles) →
+   `tools/discovery/pull_apk_from_phone.sh` (preferred source: pulls every APK
+   split from your own Android phone over USB debugging, after you confirm the
+   package name).
+6. **login** — **HUMAN CHECKPOINT 1.** Launches the app and asks you to sign in
+   in the emulator window, open your laundry room once, and press Enter. The
+   scripts never type, read, store, or log your credentials. Afterwards it takes
+   a screenshot (gitignored) to confirm the app is in the foreground.
+7. **capture** — starts `mitmdump` with `log_endpoints.py` and points the
+   emulator's global proxy at `10.0.2.2:8080`. A trap clears the proxy and stops
+   `mitmdump` on any exit.
+8. **explore** — runs the safety crawler (`crawl.py`) for about 5 minutes or
+   until no new screens appear.
+9. **monitor** — re-opens the same location/room/machine screens every 5 minutes
+   for 30 minutes by default (configurable with `--monitor-minutes N`, skipped
+   with `--no-monitor`), so changing status/timestamp fields can be detected.
+   A progress line is printed for each pass.
+10. **static fallback** (automatic) — if the pinning check sees TLS handshake
+    failures for a vendor host with no decrypted responses, the run is marked
+    "pinning likely" and static analysis runs instead: `jadx -d` on the APK(s)
+    into `tools/discovery/decompiled/` (gitignored), then `grep_endpoints.sh`
+    writes `captures/STATIC_ENDPOINTS.md`.
+11. **summarize** — builds `captures/SUMMARY.md`. The header records run mode
+    (live or static), screens visited, monitor pass count, and pinning verdict.
+    The most important section, **"Fields that changed between monitor passes"**,
+    lists every field whose value differed across passes on the same endpoint
+    with value *types* (never raw values), how often it changed, and flags
+    likely status/time fields. The secret self-scan still blocks the file on any
+    match.
+12. **review & share** — **HUMAN CHECKPOINT 2.** Opens `SUMMARY.md` (and
+    `STATIC_ENDPOINTS.md` if present) in `$EDITOR` (fallback `less`), then asks:
+    `Type share to push this summary to GitHub so Claude can read it, or anything
+    else to stop.` On `share` it re-runs the secret scan, copies only the summary
+    file(s) to `docs/discovery/<YYYY-MM-DD>/`, commits them on a new branch
+    `discovery/summary-<YYYY-MM-DD-HHMM>`, pushes that branch, and prints its
+    name.
+13. **teardown** — clears the proxy, stops `mitmdump`, asks whether to shut the
+    emulator down (default: leave it running), and prints the final report
+    (stage outcomes, local file locations, the pushed branch, and the line to
+    tell Claude: `Summary pushed to \`<branch>\`.`).
+
+Resume or restart:
+
+```bash
+npm run discover -- --resume               # continue from the last finished stage
+npm run discover -- --from summarize       # restart from a given stage
+npm run discover -- --help                 # all flags and stage names
+npm run discover -- --from summarize \
+  --fixture-capture tools/discovery/fixtures/fake_capture_multipass.jsonl \
+  --fixture-meta tools/discovery/fixtures/fake_capture_multipass.meta.json
+```
+
+Other flags: `--dry-run` (print the plan; make no changes), `--monitor-minutes N`,
+`--no-monitor`, `--skip-crawl`, `--no-push`, `--cleanup` (clear a stale
+emulator proxy and stop a stale `mitmdump` using `.state/mitmdump.pid`, then
+exit), `--port N`, `--avd-name NAME`, `--stage-help`.
+
+On startup (non-dry-run), `discover.sh` also self-heals stale state left by a
+crashed run before its lock is released: it stops a stale `mitmdump` recorded
+in `.state/mitmdump.pid` and clears a non-default `http_proxy` on the
+`spin-discovery` emulator (never another emulator or a physical phone). Signals
+`EXIT`, `INT`, `TERM` and `HUP` all clear the proxy and stop `mitmdump`; every
+`adb` device operation is pinned to the resolved `spin-discovery` serial (or an
+explicit `ANDROID_SERIAL`).
+
+## Safety rules (also enforced in code)
+
+- **Read-only research on your own account.** Never trigger payments, add funds,
+  start machines, change account settings, or log out.
+- **No certificate-pinning bypass of any kind.** No Frida, no objection, no APK
+  patching or repackaging. If pinning blocks live capture, the tool falls back to
+  static analysis and says so clearly in `SUMMARY.md`.
+- **One capture or monitor session at a time.** A lock in `.state/` rejects a
+  second concurrent run. Monitor polling is never more often than every 5
+  minutes (clamped to ≥ 300 s in `crawl.py`).
+- **Captures stay local.** `tools/discovery/captures/` (and `.state/`, `apk/`,
+  `decompiled/`) are gitignored. Only a reviewed, secret-scanned `SUMMARY.md`,
+  and `STATIC_ENDPOINTS.md` if produced, may ever be committed — and only after
+  you type `share`.
+- **Never commit raw captures, APKs, screenshots, or decompiled source.**
+- **Credentials:** the two human checkpoints are the only places you touch the
+  vendor app or approve sharing. Scripts never type, read, store, or log
+  credentials.
 
 ## What it produces
 
-`captures/SUMMARY.md` — a small, reviewable summary you can paste to Claude:
+`captures/SUMMARY.md` — a small, reviewable summary:
 
-- capture time range and the interactive screens you visited
+- run mode, pinning verdict, monitor pass count, screens visited (from run
+  metadata)
+- **Fields that changed between monitor passes** (value types, change counts,
+  status/time flags — never raw values)
 - unique endpoints with `{id}` path templates and request/status counts
-- query keys, inferred JSON shapes, and highlighted
+- query keys, inferred JSON shapes, highlighted
   status/id/timestamp/cycle/price-like fields
 - one ~1 KB redacted response example per endpoint
-- a built-in secret self-scan: if it finds anything secret-shaped in the
-  generated summary, it **refuses to write the file**, prints masked matches,
-  and exits non-zero
+- a built-in secret self-scan: any secret-shaped match means the file is **not
+  written**, with masked matches printed and a non-zero exit
 
-Raw JSONL captures (`captures/capture-*.jsonl`) are still sensitive even after
-redaction — keep them local and do not commit them.
+Raw JSONL captures (`captures/capture.jsonl`), crawl logs, screen maps,
+screenshots, TLS failure logs, APKs, and decompiled source stay local and
+gitignored.
 
 ## Files
 
 | File | What it does |
 | --- | --- |
-| `setup_emulator.sh` | Finds the running emulator via adb, runs `adb root` + `adb remount`, installs the mitmproxy CA as a system CA, sets the global HTTP proxy to `10.0.2.2:8080`. Idempotent; `--clear` removes the proxy. |
-| `capture.sh` | Runs `mitmdump` with `log_endpoints.py` on port 8080. Press Ctrl-C to stop, note which screens you visited, and automatically run `summarize.py`. |
-| `log_endpoints.py` | mitmproxy addon + testable helpers. Writes JSONL records `{timestamp, method, host, path, query, status, contentType, truncated, body}` with bodies capped at 20 KB. Redacts Authorization/cookies/tokens/API keys/JWTs/emails/phones/card-like numbers and skips payment-like routes. Never stores request headers or request bodies. |
-| `summarize.py` | Builds `captures/SUMMARY.md`, runs the secret self-scan, and prints the share instruction only on success. |
-| `grep_endpoints.sh` | Fallback static scan: decompiles an APK with `jadx` (or scans an existing jadx output directory) and writes URL/path/host candidates to `captures/STATIC_ENDPOINTS.md`. |
-| `fixtures/fake_capture.jsonl` | Synthetic, already-redacted capture for demos and tests (vendor names are fake). |
-| `tests/` | pytest suite for redaction, truncation, record shape, endpoint templating, summary generation, and secret-scan write refusal. |
+| `discover.sh` | Guided orchestration behind `npm run discover` (stages, resume, lock, banners, final report). |
+| `state.py` | State/metadata helper for `.state/state.json` and `.state/meta.json`. |
+| `crawl.py` | Safety crawler: BFS over the app UI, deny-before-allow lists at the top of the file, `--dry-run`, fixture mode, monitor passes (interval ≥ 300 s), writes `crawl_log.jsonl` and `screen_map.md`. |
+| `pinning.py` | Detects likely certificate pinning from TLS handshake failures + decrypted response counts. |
+| `install_cert.sh` | Refuses any AVD other than `spin-discovery` (or `SPIN_AVD_NAME`); runs `setenforce 0` before installing the mitmproxy CA into `/system/etc/security/cacerts` via a tmpfs overlay (system CA, no partition edits; re-applied per session). |
+| `setup_emulator.sh` | Legacy manual helper: `adb root` + `adb remount` + CA install + proxy; `--clear` removes the proxy. |
+| `capture.sh` | Legacy manual capture: `mitmdump` + `log_endpoints.py`, Ctrl-C to stop and summarize. |
+| `log_endpoints.py` | mitmproxy addon + testable helpers. Writes JSONL records `{timestamp, method, host, path, query, status, contentType, truncated, body}` (bodies capped at 20 KB), skips payment-like routes, redacts secrets, never stores request headers/bodies. Records client-side TLS handshake failures to `*.tls.jsonl` for the pinning check. |
+| `summarize.py` | Builds `captures/SUMMARY.md` (metadata header, monitor-pass diff, secret self-scan); `--check-only` re-scans a file. |
+| `share_summary.py` | Re-runs the secret scan on the exact bytes copied into `docs/discovery/<date>/`, stages only those paths via git plumbing, commits on `discovery/summary-<date-time>`, pushes only that branch, restores the starting branch's clean tree, and removes the local branch if the push fails. |
+| `apk_tools.py` | APK input handling: installed detection, `APK_PATH`, `apk/` directory, `.apk`/splits/`.xapk`/`.apks`, `install -r` / `install-multiple -r`. |
+| `pull_apk_from_phone.sh` | Pulls the vendor app APK(s) from your own Android phone (USB debugging), asking you to confirm the package name. |
+| `grep_endpoints.sh` | Static fallback: decompiles with `jadx` (or scans existing jadx output) and writes URL/path/host candidates to `captures/STATIC_ENDPOINTS.md`. |
+| `fixtures/fake_capture.jsonl` | Synthetic single-pass capture for demos/tests. |
+| `fixtures/fake_capture_multipass.jsonl` + `.meta.json` | Synthetic multi-pass capture + metadata: one endpoint's status/end-time fields change between passes. |
+| `fixtures/ui/*.xml` + `manifest.json` | Saved uiautomator dumps for crawler tests and `--dry-run --fixture-dir`. |
+| `tests/` | pytest suite: redaction, truncation, secret scan, endpoint templating, summarize diff, crawler safety/loops/dry-run, pinning, state, share, APK tools. |
 
-## 1. Prerequisites (macOS)
+## Individual stages and manual tools
 
-1. **Android Studio** with an emulator image that uses **Google APIs** (not
-   Google Play). Google Play images block `adb root` / `adb remount`, which you
-   need to install a system-level CA certificate.
-   - Install Android Studio: `brew install --cask android-studio`
-   - Open Android Studio → **More Actions / Tools → Device Manager → Create
-     Virtual Device**.
-   - Pick a recent Pixel profile and a system image marked **Google APIs**
-     (e.g. API 34/35 "Google APIs"). **Do not pick "Google Play"**.
-   - Before first launch, enable a writable system partition. Either start the
-     emulator from a terminal with:
-     ```bash
-     emulator -avd <your_avd_name> -writable-system
-     ```
-     (the `emulator` binary lives in `$ANDROID_HOME/emulator/emulator`), or use
-     Android Studio's Device Manager after following the remount troubleshooting
-     below.
-   - Confirm adb sees it: `adb devices` should show `emulator-5554 device`
-     (install platform-tools with `brew install --cask android-platform-tools`
-     if `adb` is missing).
-2. **mitmproxy** (provides `mitmdump`):
-   ```bash
-   brew install mitmproxy
-   ```
-3. **Python tooling** for summarize/tests (macOS system Python 3.9 works; a
-   workspace-local venv is recommended and already gitignored):
-   ```bash
-   cd tools/discovery
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt -r requirements-dev.txt
-   ```
-   If you use the venv, run `setup_emulator.sh` and `capture.sh` with it
-   activated so `mitmdump` is on `PATH`. (If you `brew install mitmproxy` and
-   install only pytest in the venv, both work too.)
-4. **The laundry vendor's Android app** installed on the emulator. If you have
-   an APK file:
-   ```bash
-   adb install /path/to/laundry-app.apk
-   ```
-   If an app bundle/split APK is provided, install all splits with
-   `adb install-multiple *.apk`. Log in and open the machine-list screen once
-   before capturing so setup/onboarding traffic is not mixed into the capture.
-5. **openssl with `-subject_hash_old`** (Homebrew OpenSSL 3 is found
-   automatically if the system `/usr/bin/openssl` lacks it):
-   ```bash
-   brew install openssl@3
-   ```
-
-## 2. Install the CA certificate and set the proxy
-
-With the emulator booted and visible in `adb devices`:
+Run the full guided flow with `npm run discover`, or use pieces directly:
 
 ```bash
-tools/discovery/setup_emulator.sh
+# list stages / flags
+npm run discover -- --help
+
+# individual stages
+tools/discovery/discover.sh --from preflight
+tools/discovery/install_cert.sh                 # CA via tmpfs overlay on the running emulator
+tools/discovery/capture.sh                      # legacy manual capture (Ctrl-C to stop)
+tools/discovery/setup_emulator.sh [--clear]     # legacy manual CA + proxy setup
+tools/discovery/pull_apk_from_phone.sh          # pull APKs from your phone into apk/
+
+# crawler without a device, against saved UI dumps
+python3 tools/discovery/crawl.py --dry-run --fixture-dir tools/discovery/fixtures/ui --out-dir /tmp/crawl-test
+
+# summarize a capture + metadata
+python3 tools/discovery/summarize.py tools/discovery/captures/capture.jsonl \
+  --meta tools/discovery/.state/meta.json --screens "Home, Room view, Machine sheet"
+python3 tools/discovery/summarize.py tools/discovery/fixtures/fake_capture_multipass.jsonl \
+  --meta tools/discovery/fixtures/fake_capture_multipass.meta.json --out /tmp/SUMMARY.md
+
+# pinning check on local files
+python3 tools/discovery/pinning.py --capture captures/capture.jsonl --tls captures/capture.tls.jsonl
+
+# share a reviewed summary (does the secret scan again; never stages other files)
+python3 tools/discovery/share_summary.py --summary tools/discovery/captures/SUMMARY.md \
+  [--static tools/discovery/captures/STATIC_ENDPOINTS.md]
 ```
 
-What it does (safe to re-run at any time):
+Environment overrides: `SPIN_AVD_NAME`, `SPIN_PROXY_PORT`, `SPIN_MONITOR_MINUTES`,
+`SPIN_PYTHON`, `SPIN_CAPTURE_DIR`, `SPIN_DISCOVERY_STATE_DIR`, `APK_PATH`,
+`SPIN_CA_CERT`, `ANDROID_SDK_ROOT`/`ANDROID_HOME`, `EMULATOR`, `ADB`, `MITMDUMP`,
+`JADX`, `OPENSSL`, `ANDROID_SERIAL`.
 
-- picks the running `emulator-*` device (or honors `ANDROID_SERIAL`)
-- runs `adb root`, then `adb remount`
-- computes the Android system-CA filename from the mitmproxy CA
-  (`openssl x509 -subject_hash_old`) and pushes
-  `~/.mitmproxy/mitmproxy-ca-cert.pem` to
-  `/system/etc/security/cacerts/<hash>.0` (mode 644)
-- sets the emulator's global HTTP proxy to `10.0.2.2:8080` (the emulator's
-  alias for your Mac's loopback)
-- if the mitmproxy CA does not exist yet, starts `mitmdump` briefly once to
-  generate it
+## Manual prerequisites (what preflight installs for you)
 
-**First time installing the CA:** reboot the emulator so Android picks up the
-new system certificate, then rerun `setup_emulator.sh` to confirm:
-
-```bash
-adb reboot
-# wait for boot, then:
-tools/discovery/setup_emulator.sh
-```
-
-Optional environment overrides: `SPIN_PROXY_PORT` (default 8080),
-`SPIN_CA_CERT`, `ADB`, `ANDROID_SERIAL`.
-
-## 3. Capture a session (no payments)
-
-1. Start the capture on your Mac:
+1. **Homebrew** — <https://brew.sh>
+2. **Android command-line tools** — `brew install --cask android-commandlinetools`
+   (puts `sdkmanager`/`avdmanager` in place; `ANDROID_SDK_ROOT` defaults to
+   `~/Library/Android/sdk` and is exported by `discover.sh`).
+3. **SDK packages** (exact commands printed by preflight when missing):
    ```bash
-   tools/discovery/capture.sh
+   sdkmanager "platform-tools" "emulator" \
+     "system-images;android-33;google_apis;arm64-v8a"   # or x86_64 on Intel
    ```
-   It listens on port 8080 and writes `captures/capture-<timestamp>.jsonl`.
-2. On the emulator, open the laundry app and browse only availability-related
-   screens: building/room list, room machine list, machine detail, hours/info.
-   Wait a few seconds on each so the app makes its status requests.
-   **Do not** open payments, add funds, checkout, or store screens. The logger
-   skips payment-like routes (Stripe/Braintree/PayPal/etc., wallet/checkout/
-   payment paths) and never logs request bodies or headers, but staying out of
-   those screens is the real safeguard.
-3. Press **Ctrl-C** in the terminal running `capture.sh`. It stops `mitmdump`,
-   asks which screens you visited (e.g. `Home, Room list, Machine sheet`), and
-   runs `summarize.py`.
-4. Open `tools/discovery/captures/SUMMARY.md` and review it yourself. If the
-   secret self-scan found something, `SUMMARY.md` is **not** written; the
-   script prints masked matches and exits non-zero. Delete that capture and do
-   not share it.
-5. Only after reviewing, paste `SUMMARY.md` to Claude.
-
-Useful overrides: `SPIN_CAPTURE_DIR`, `CAPTURE_FILE`, `SPIN_SCREENS`,
-`SPIN_PROXY_PORT`.
-
-To run the summarizer manually on a capture:
-
-```bash
-python3 tools/discovery/summarize.py tools/discovery/captures/capture-*.jsonl \
-  --screens "Home, Room view, Machine sheet"
-# or try it on the synthetic fixture (writes captures/SUMMARY.md):
-python3 tools/discovery/summarize.py tools/discovery/fixtures/fake_capture.jsonl \
-  --screens "Home, Room view, Machine sheet"
-```
-
-When done, remove the emulator proxy:
-
-```bash
-tools/discovery/setup_emulator.sh --clear
-```
-
-## 4. Troubleshooting
-
-### The app loads but shows no/empty data; mitmproxy log shows TLS errors
-
-Symptoms in `captures/mitmproxy.log`: `Client TLS handshake failed`,
-`certificate verify failed`, or the app shows an offline error while other apps
-work. Causes, in order of likelihood:
-
-1. **App ignores the system proxy** — some apps use their own HTTP stack or
-   ignore Android's global proxy. Try restarting the app after
-   `setup_emulator.sh`; some apps also read `http_proxy` only on cold start.
-2. **CA not trusted as a system CA** — verify the file is present:
+   API 33 is pinned deliberately: Android 14+ moves CA certificates into APEX,
+   which complicates system-CA handling.
+4. **mitmproxy** — `brew install mitmproxy`
+5. **jadx** — `brew install jadx` (static fallback)
+6. **openssl@3** — `brew install openssl@3` (for `x509 -subject_hash_old`)
+7. **Python tooling** — `tools/discovery/.venv` is created by preflight:
    ```bash
-   adb shell "ls -l /system/etc/security/cacerts/ | grep -i mitm"
+   python3 -m venv tools/discovery/.venv
+   tools/discovery/.venv/bin/python -m pip install -r tools/discovery/requirements-dev.txt
    ```
-   and that you rebooted after installing it. On Android 14+ emulators, if
-   `/system` is read-only, start the AVD with `-writable-system` (see below).
-3. **Certificate pinning** — the app embeds/checks a specific certificate or
-   public key, so it rejects the mitmproxy CA no matter what. You'll often see
-   handshake failures only for the API host, or an in-app "secure connection"
-   error. This is the case to fall back to `grep_endpoints.sh` (below), or to
-   capture a different screen/vendor app that does not pin.
+   `requirements.txt` pins `mitmproxy>=11,<13` and `uiautomator2==3.14.1`.
+8. **The laundry vendor's Android app** on the emulator — either already
+   installed, via `APK_PATH` / `tools/discovery/apk/` (APK, splits, `.xapk`,
+   `.apks`), or pulled from your phone with `pull_apk_from_phone.sh`. The APK
+   stage tries in that order.
 
-Other setup issues:
+## Troubleshooting
 
-- `adb remount` fails / `/system` is read-only:
+### Emulator won't boot or `adb` doesn't see it
+
+- Make sure the `emulator` binary and a matching system image are installed:
   ```bash
-  adb shell avbctl disable-verification   # emulator only; may require adb root
-  adb reboot
-  # after boot:
-  adb root && adb remount
+  sdkmanager --list_installed
+  ls ~/Library/Android/sdk/emulator/emulator
+  adb devices
   ```
-  Or restart the AVD with `emulator -avd <name> -writable-system`. On some
-  images `adb remount` uses overlayfs and succeeds; `setup_emulator.sh` checks
-  that the cert file actually exists afterward.
-- `adb root` says `adbd cannot run as root in production builds`: the AVD uses
-  a **Google Play** image. Delete it and create a new AVD with a **Google
-  APIs** system image.
-- `setup_emulator.sh` cannot find `subject_hash_old`: install
-  `brew install openssl@3`, or pass `OPENSSL=/path/to/openssl`.
-- Proxy setting looks right but nothing reaches mitmproxy: confirm
-  `adb shell settings get global http_proxy` returns `10.0.2.2:8080`, that
-  `capture.sh` is running, and that the app was fully restarted. Check
-  `captures/mitmproxy.log` for `[capture]` lines (each logged response prints
-  one).
-- Only HTTP (not HTTPS) traffic appears: the CA is not trusted for HTTPS.
-  Revisit the CA install + reboot steps above.
+- Boot manually with a visible window so you can see errors:
+  ```bash
+  ~/Library/Android/sdk/emulator/emulator -avd spin-discovery -writable-system -no-snapshot-load
+  ```
+- `adb root` says `adbd cannot run as root in production builds`: the AVD is a
+  Google **Play** image. Delete it and rerun the `avd` stage (it creates the
+  Google APIs image).
+- Check `tools/discovery/captures/emulator.log` (boot stage log) for crash
+  messages. `discover.sh --from boot` retries the boot.
 
-### Fallback: static analysis with jadx
+### Certificate didn't apply / no HTTPS decryption
 
-When pinning blocks capture, inspect the APK statically instead:
+- `install_cert.sh` must be re-run after every emulator reboot (the tmpfs
+  overlay is per boot). `discover.sh --from cert` does this.
+- Verify on the device:
+  ```bash
+  adb shell "ls -l /system/etc/security/cacerts/ | tail -n 5"
+  adb shell "settings get global http_proxy"
+  ```
+  The proxy should read `10.0.2.2:8080`, and the overlay should contain
+  `<subject_hash_old>.0` next to the original certificates.
+- The app may ignore the global proxy (some HTTP stacks do); restart the app
+  after the proxy is set. If `captures/mitmproxy.log` has `[capture]` lines for
+  other apps but not the vendor app, the proxy is working but the app bypasses
+  it or pins its own stack.
+- On Android 14+ images, prefer the pinned API 33 AVD; see `avd` stage.
+
+### No traffic appears in `captures/capture.jsonl`
+
+- Confirm the app was in the foreground after sign-in (`login.png` is saved by
+  the login stage to verify this) and that you opened your room once.
+- Confirm `mitmdump` is running and listening: the capture stage prints its PID
+  and port; `captures/mitmproxy.log` shows startup errors.
+- Confirm the proxy: `adb shell settings get global http_proxy` →
+  `10.0.2.2:8080`.
+- Check for the TLS failure file `captures/capture.tls.jsonl` — if present, the
+  app is rejecting the mitmproxy CA (likely pinning).
+
+### Pinning likely
+
+Symptoms: `captures/capture.tls.jsonl` (or `mitmproxy.log`) shows
+`TLS handshake failed` / `certificate verify failed` for the vendor API host,
+and `captures/capture.jsonl` has no decrypted responses for that host. The run
+is marked **pinning likely** and `discover.sh` automatically:
+
+1. decompiles the APK(s) with `jadx -d` into `tools/discovery/decompiled/`
+   (gitignored),
+2. runs `grep_endpoints.sh` to write `captures/STATIC_ENDPOINTS.md`,
+3. summarizes in **static** mode (`SUMMARY.md` header says `static` and the
+   verdict is `pinning likely`).
+
+No certificate-pinning bypass is attempted (no Frida, objection, or APK
+patching/repackaging). If jadx or the APK is missing, install jadx
+(`brew install jadx`) or provide the APK (`pull_apk_from_phone.sh`), then rerun
+`npm run discover -- --from summarize`.
+
+### Static analysis missing a URL
+
+`STATIC_ENDPOINTS.md` is heuristic: obfuscation, concatenated URLs, and URLs
+built at runtime may be missed. Treat it as leads for `mapHerculesResponse`, not
+as a contract. Scan an already-decompiled directory directly:
 
 ```bash
-brew install jadx
-tools/discovery/grep_endpoints.sh /path/to/laundry-app.apk
-# or scan an already-decompiled directory:
 tools/discovery/grep_endpoints.sh /path/to/jadx-out
 ```
 
-Output goes to `tools/discovery/captures/STATIC_ENDPOINTS.md` with hosts, full
-URLs (query values redacted), and path-like string literals, plus the files
-they came from. It is a heuristic: obfuscation, concatenated URLs, and URLs
-built at runtime may be missed, and decompiling a large app can take a minute.
-Treat the result as leads for `mapHerculesResponse`, not as a contract.
-
-## 5. Redaction and safety details
+## Redaction and safety details
 
 - **Never stored:** request headers, request bodies, response headers, cookies,
   and payment-like traffic.
 - **Redacted in bodies/queries/paths:** Authorization/Bearer values, cookies,
-  tokens, API keys, passwords, sessions, JWTs (`eyJ...`), emails, phone
-  numbers, card-like numbers (Luhn-valid or grouped 13–19 digits). JSON keys
-  whose names look sensitive are replaced with `[REDACTED]` recursively.
+  tokens, API keys, passwords, sessions, JWTs (`eyJ...`), emails, phone numbers,
+  card-like numbers (Luhn-valid or grouped 13–19 digits). JSON keys whose names
+  look sensitive are replaced with `[REDACTED]` recursively.
 - **Bodies:** capped at 20 KB (UTF-8 bytes) with a `...[truncated]` marker;
   binary bodies are omitted with a byte count.
 - **Self-scan:** `summarize.py` scans the finished summary for JWTs, emails,
   phone numbers, card-like numbers, bearer tokens, API-key shapes, secret-ish
   assignments, and auth/cookie headers. Any match means `SUMMARY.md` is not
-  written and the command exits non-zero.
+  written and the command exits non-zero; `share_summary.py` re-runs it before
+  committing anything.
 
-Run the tests (from `tools/discovery` with the venv active, or from the repo
-root with `npm run test:discovery` if pytest is on `python3`):
+Run the tests:
 
 ```bash
-python3 -m pytest tools/discovery/tests -q
+tools/discovery/.venv/bin/python -m pytest tools/discovery/tests -q
+npm run test:discovery
 ```
 
-The tests do not require mitmproxy or an emulator. `fixtures/fake_capture.jsonl`
-is synthetic; its hosts (`api.laundryvendor.example`) and data are fake.
+The tests do not require mitmproxy or an emulator. `fixtures/fake_capture*.jsonl`
+are synthetic; their hosts (`api.laundryvendor.example`) and data are fake.

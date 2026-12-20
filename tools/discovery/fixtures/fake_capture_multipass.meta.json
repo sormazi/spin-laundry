@@ -1,0 +1,23 @@
+{
+  "run_mode": "live",
+  "pinning_verdict": "no pinning detected",
+  "screens": "Home, Room view, Machine sheet",
+  "capture_file": "fake_capture_multipass.jsonl",
+  "passes": [
+    {
+      "name": "Explore",
+      "startedAt": "2025-09-14T18:02:00Z",
+      "endedAt": "2025-09-14T18:03:10Z"
+    },
+    {
+      "name": "Monitor pass 1",
+      "startedAt": "2025-09-14T18:07:00Z",
+      "endedAt": "2025-09-14T18:08:00Z"
+    },
+    {
+      "name": "Monitor pass 2",
+      "startedAt": "2025-09-14T18:12:00Z",
+      "endedAt": "2025-09-14T18:13:00Z"
+    }
+  ]
+}

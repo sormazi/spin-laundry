@@ -329,11 +329,79 @@ def resolve_capture_file() -> Path:
     return DEFAULT_CAPTURE_DIR / f"capture-{stamp}.jsonl"
 
 
+def resolve_tls_failures_file(capture_file: Optional[Path] = None) -> Path:
+    """Where client-side TLS handshake failures are recorded (separate from the
+    HTTP capture, so summaries never accidentally include raw failure details)."""
+    env_path = os.environ.get("TLS_FAILURES_FILE")
+    if env_path:
+        return Path(env_path).expanduser()
+    if capture_file is not None:
+        name = capture_file.name
+        if name.endswith(".jsonl"):
+            name = name[: -len(".jsonl")]
+        return capture_file.with_name(f"{name}.tls.jsonl")
+    return DEFAULT_CAPTURE_DIR / "tls_failures.jsonl"
+
+
+def _safe_string(value: Any, limit: int = 300) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return redact_text(str(value))[:limit]
+
+
+def extract_tls_failure(data: Any, *, timestamp: Optional[str] = None) -> Dict[str, Any]:
+    """Pull a sanitized {timestamp, host, error} summary from a mitmproxy
+    `tls_failed_client` data object without assuming a specific mitmproxy version."""
+    host = ""
+    candidates = [
+        data,
+        getattr(data, "conn", None),
+        getattr(data, "context", None),
+        getattr(getattr(data, "context", None), "client_hello", None),
+        getattr(getattr(data, "context", None), "server", None),
+    ]
+    for source in candidates:
+        if source is None:
+            continue
+        for attr in ("sni", "server_name", "host", "servername"):
+            value = getattr(source, attr, None)
+            if isinstance(value, str) and value.strip():
+                host = value.strip().lower()
+                break
+        if host:
+            break
+    if not host:
+        # Some versions expose the target as a (host, port) tuple or address.
+        server = getattr(getattr(data, "context", None), "server", None)
+        address = getattr(server, "address", None)
+        if isinstance(address, (tuple, list)) and address:
+            host = str(address[0]).lower()
+        elif isinstance(address, str):
+            host = address.lower()
+    error = ""
+    for attr in ("error", "message", "reason"):
+        value = getattr(data, attr, None)
+        if value:
+            error = _safe_string(value)
+            break
+    if not error:
+        error = _safe_string(data)
+    return {
+        "timestamp": timestamp or utc_now_iso(),
+        "host": _safe_string(host, 200),
+        "error": error,
+    }
+
+
 class EndpointLogger:
-    """mitmproxy addon: appends one redacted JSONL record per HTTP response."""
+    """mitmproxy addon: appends one redacted JSONL record per HTTP response and
+    records client-side TLS handshake failures (for the pinning check)."""
 
     def __init__(self) -> None:
         self.capture_file: Optional[Path] = None
+        self.tls_file: Optional[Path] = None
         self._saw_payment_notice = False
 
     def _path(self) -> Path:
@@ -341,6 +409,12 @@ class EndpointLogger:
             self.capture_file = resolve_capture_file()
             self.capture_file.parent.mkdir(parents=True, exist_ok=True)
         return self.capture_file
+
+    def _tls_path(self) -> Path:
+        if self.tls_file is None:
+            self.tls_file = resolve_tls_failures_file(self.capture_file)
+            self.tls_file.parent.mkdir(parents=True, exist_ok=True)
+        return self.tls_file
 
     def response(self, flow: Any) -> None:
         try:
@@ -384,6 +458,25 @@ class EndpointLogger:
             )
         except Exception as error:  # never break the proxy on logging errors
             print(f"[capture] failed to log flow: {error}", file=sys.stderr)
+
+    def tls_failed_client(self, data: Any) -> None:
+        """mitmproxy hook for client-side TLS handshake failures (e.g. pinning)."""
+        try:
+            # Make sure a capture file exists so the TLS file sits next to it.
+            if self.capture_file is None and not os.environ.get("TLS_FAILURES_FILE"):
+                self.capture_file = resolve_capture_file()
+            record = extract_tls_failure(data)
+            tls_path = self._tls_path()
+            with tls_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+                handle.flush()
+            print(
+                f"[capture] TLS handshake failed for {record['host'] or 'unknown host'} "
+                "(recorded for pinning check)",
+                file=sys.stderr,
+            )
+        except Exception as error:  # never break the proxy on logging errors
+            print(f"[capture] failed to log TLS failure: {error}", file=sys.stderr)
 
 
 addons = [EndpointLogger()]

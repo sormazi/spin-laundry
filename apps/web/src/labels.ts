@@ -13,11 +13,11 @@ export const STATE_LABELS: Record<MachineState, string> = {
 };
 
 export const STATE_SYMBOLS: Record<MachineState, string> = {
-  free: '✓',
-  in_use: '●',
-  finishing: '◐',
-  broken: '✕',
-  unknown: '?',
+  free: '✓', // check mark: open
+  in_use: '■', // solid square: occupied
+  finishing: '◐', // half-filled circle: nearly done
+  broken: '✕', // cross: out of order
+  unknown: '?', // question mark: no data
 };
 
 export function stateLabel(state: MachineState): string {

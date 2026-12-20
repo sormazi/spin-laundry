@@ -14,7 +14,7 @@ import type {
   WatchResponse,
 } from '@spin/shared';
 import { ApiError, createWatch, deleteWatch, subscribePush } from '../api';
-import { STATE_LABELS, machineTypeLabel, sourceLabel } from '../labels';
+import { STATE_LABELS, STATE_SYMBOLS, machineTypeLabel, sourceLabel } from '../labels';
 import { addLocalWatch, removeLocalWatch, useLocalWatches } from '../localWatches';
 import { payAppUrl } from '../pay';
 import { ensurePushSubscription } from '../push';
@@ -255,6 +255,9 @@ export function MachineSheet({
             <h2 id="sheet-title" className="sheet-title">
               {machine.label}
               <span className={`state-pill state-${machine.state}`}>
+                <span className="state-pill-mark" aria-hidden="true">
+                  {STATE_SYMBOLS[machine.state]}
+                </span>
                 {STATE_LABELS[machine.state]}
               </span>
             </h2>

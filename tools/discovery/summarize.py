@@ -64,9 +64,27 @@ def load_records(path: Path) -> Tuple[List[Dict[str, Any]], int]:
 
 def find_latest_capture(directory: Path = DEFAULT_CAPTURE_DIR) -> Optional[Path]:
     candidates = sorted(
-        directory.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
+        (
+            path
+            for path in directory.glob("*.jsonl")
+            if not path.name.endswith(".tls.jsonl")
+            and path.name != "tls_failures.jsonl"
+        ),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
     )
     return candidates[0] if candidates else None
+
+
+def load_meta(path: Optional[Path]) -> Dict[str, Any]:
+    """Load run metadata written by discover.sh (missing/invalid -> empty dict)."""
+    if path is None:
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 # --- Endpoint templating ----------------------------------------------------
@@ -356,14 +374,349 @@ def _endpoint_key(record: Dict[str, Any]) -> Tuple[str, str, str]:
     return method, host, template
 
 
+# --- Monitor pass diffing ---------------------------------------------------
+
+STATUS_TIME_TOKENS = {
+    "status",
+    "state",
+    "available",
+    "availability",
+    "busy",
+    "occupied",
+    "free",
+    "remaining",
+    "eta",
+    "time",
+    "timestamp",
+    "date",
+    "duration",
+    "cycle",
+    "minutes",
+    "seconds",
+    "updated",
+    "update",
+    "expires",
+    "expiry",
+    "start",
+    "started",
+    "end",
+    "ends",
+    "finish",
+    "finished",
+    "last",
+    "countdown",
+}
+
+
+def is_likely_status_or_time_field(path: str) -> bool:
+    cleaned = path.replace("[]", "")
+    for part in re.split(r"[.\[\]]+", cleaned):
+        for token in _field_tokens(part):
+            if token in STATUS_TIME_TOKENS:
+                return True
+    return False
+
+
+def parse_iso(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def meta_passes(meta: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Normalize metadata into ordered pass intervals.
+
+    Supported shapes:
+      {"passes": [{"label"/"name", "startedAt", "endedAt"}, ...]}
+      {"explore": {...}, "monitor_passes": [{...}, ...]}
+    """
+    entries: List[Dict[str, Any]] = []
+    raw_passes = meta.get("passes")
+    if isinstance(raw_passes, list):
+        entries = [item for item in raw_passes if isinstance(item, dict)]
+    else:
+        explore = meta.get("explore")
+        if isinstance(explore, dict):
+            entries.append({**explore, "_kind": "explore"})
+        monitor = meta.get("monitor_passes")
+        if isinstance(monitor, list):
+            for idx, entry in enumerate(monitor, start=1):
+                if isinstance(entry, dict):
+                    entries.append({**entry, "_kind": "monitor", "_index": idx})
+    passes: List[Dict[str, Any]] = []
+    for idx, entry in enumerate(entries, start=1):
+        started = parse_iso(
+            entry.get("startedAt") or entry.get("started_at") or entry.get("start")
+        )
+        ended = parse_iso(
+            entry.get("endedAt") or entry.get("ended_at") or entry.get("end")
+        )
+        if started is None and ended is None:
+            continue
+        kind = entry.get("_kind") or entry.get("kind") or ""
+        label = entry.get("name") or entry.get("label")
+        if not label:
+            if kind == "explore":
+                label = "Explore"
+            elif kind == "monitor":
+                label = f"Monitor pass {entry.get('_index', idx)}"
+            else:
+                label = f"Pass {idx}"
+        passes.append(
+            {
+                "label": str(label),
+                "started": started,
+                "ended": ended,
+                "kind": kind,
+                "order": idx,
+            }
+        )
+    return passes
+
+
+def monitor_pass_count(meta: Dict[str, Any]) -> int:
+    monitor = meta.get("monitor_passes")
+    if isinstance(monitor, list):
+        return len(monitor)
+    raw = meta.get("monitor_pass_count")
+    if isinstance(raw, int) and raw >= 0:
+        return raw
+    passes = meta_passes(meta)
+    if passes:
+        return sum(1 for item in passes if item.get("kind") != "explore")
+    return 0
+
+
+def flatten_fields(value: Any, prefix: str = "") -> List[Tuple[str, Any]]:
+    """Flatten JSON into (path, scalar-value) pairs. Arrays use `[]`."""
+    out: List[Tuple[str, Any]] = []
+    if isinstance(value, dict):
+        for key in sorted(value):
+            path = f"{prefix}.{key}" if prefix else str(key)
+            out.extend(flatten_fields(value[key], path))
+    elif isinstance(value, list):
+        item_path = f"{prefix}[]" if prefix else "[]"
+        for item in value:
+            out.extend(flatten_fields(item, item_path))
+    else:
+        out.append((prefix or "(root)", value))
+    return out
+
+
+def _value_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return "unknown"
+
+
+def _canonical_value(value: Any) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _assign_record_pass(
+    record: Dict[str, Any], passes: List[Dict[str, Any]]
+) -> Optional[int]:
+    stamp = parse_iso(record.get("timestamp"))
+    if stamp is None:
+        return None
+    for index, item in enumerate(passes):
+        started = item.get("started")
+        ended = item.get("ended")
+        if started is not None and stamp < started:
+            continue
+        if ended is not None and stamp > ended:
+            continue
+        return index
+    return None
+
+
+def analyze_changed_fields(
+    records: List[Dict[str, Any]], meta: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Compare JSON response fields across monitor passes.
+
+    Returns value types and change counts only -- never raw field values.
+    """
+    passes = meta_passes(meta)
+    result: Dict[str, Any] = {
+        "passes": [item["label"] for item in passes],
+        "enough_passes": len(passes) >= 2,
+        "endpoints": {},
+        "changed_count": 0,
+    }
+    if len(passes) < 2:
+        return result
+
+    # endpoint -> pass_index -> {field_path -> Counter(canonical values)}
+    data: Dict[Tuple[str, str, str], Dict[int, Dict[str, Counter]]] = {}
+    types: Dict[Tuple[str, str, str], Dict[str, set]] = {}
+    endpoint_order: List[Tuple[str, str, str]] = []
+    for record in records:
+        pass_index = _assign_record_pass(record, passes)
+        if pass_index is None:
+            continue
+        parsed = parse_body_json(record.get("body"))
+        if parsed is None:
+            continue
+        key = _endpoint_key(record)
+        if key not in data:
+            data[key] = {}
+            types[key] = {}
+            endpoint_order.append(key)
+        fields = data[key].setdefault(pass_index, {})
+        field_types = types[key]
+        for path, value in flatten_fields(parsed):
+            fields.setdefault(path, Counter())[_canonical_value(value)] += 1
+            field_types.setdefault(path, set()).add(_value_type(value))
+
+    for key in endpoint_order:
+        method, host, template = key
+        base = f"{method} https://{host}{template}" if host else f"{method} {template}"
+        pass_data = data[key]
+        pass_indices = sorted(pass_data.keys())
+        if len(pass_indices) < 2:
+            continue
+        all_paths: List[str] = []
+        seen_paths = set()
+        for pass_index in pass_indices:
+            for path in pass_data[pass_index]:
+                if path not in seen_paths:
+                    seen_paths.add(path)
+                    all_paths.append(path)
+        changed: List[Dict[str, Any]] = []
+        transitions = len(pass_indices) - 1
+        for path in all_paths:
+            signatures = [pass_data[pass_index].get(path) for pass_index in pass_indices]
+            changes = sum(
+                1
+                for idx in range(len(signatures) - 1)
+                if signatures[idx] != signatures[idx + 1]
+            )
+            if changes == 0:
+                continue
+            observed_types = sorted(types[key].get(path, set()))
+            changed.append(
+                {
+                    "path": path,
+                    "types": observed_types,
+                    "changes": changes,
+                    "transitions": transitions,
+                    "passes_observed": sum(1 for sig in signatures if sig is not None),
+                    "passes_compared": len(pass_indices),
+                    "likely_status_time": is_likely_status_or_time_field(path),
+                }
+            )
+        if changed:
+            changed.sort(
+                key=lambda item: (
+                    0 if item["likely_status_time"] else 1,
+                    -item["changes"],
+                    item["path"],
+                )
+            )
+            result["endpoints"][base] = {
+                "passes_compared": [
+                    passes[index]["label"] for index in pass_indices
+                ],
+                "fields": changed,
+            }
+            result["changed_count"] += len(changed)
+    return result
+
+
+def render_changed_section(
+    records: List[Dict[str, Any]], meta: Dict[str, Any]
+) -> List[str]:
+    return ["## Fields that changed between monitor passes", ""] + _render_changed_body(
+        records, meta
+    )
+
+
+def _render_changed_body(
+    records: List[Dict[str, Any]], meta: Dict[str, Any]
+) -> List[str]:
+    analysis = analyze_changed_fields(records, meta)
+    lines: List[str] = []
+    lines.append(
+        "> Value types and change counts only (never raw values). Fields likely to be "
+        "status or time fields are flagged."
+    )
+    lines.append("")
+    passes = analysis["passes"]
+    if passes:
+        lines.append(f"- **Passes:** {', '.join(passes)}")
+    else:
+        lines.append("- **Passes:** _(no pass timestamps recorded)_")
+    lines.append(f"- **Fields that changed:** {analysis['changed_count']}")
+    lines.append("")
+    if not analysis["enough_passes"]:
+        lines.append(
+            "_Not enough monitor passes to compare (need at least two passes with "
+            "timestamps and captured responses)._"
+        )
+        lines.append("")
+        return lines
+    if not analysis["endpoints"]:
+        lines.append("_No fields changed across monitor passes._")
+        lines.append("")
+        return lines
+    for base, details in analysis["endpoints"].items():
+        lines.append(f"### `{base}`")
+        lines.append("")
+        lines.append(
+            "- Passes compared: " + ", ".join(details["passes_compared"])
+        )
+        for item in details["fields"]:
+            types_text = " | ".join(item["types"]) or "unknown"
+            flag = " — **likely status/time field**" if item["likely_status_time"] else ""
+            lines.append(
+                f"- `{item['path']}` — types: `{types_text}` — changed "
+                f"{item['changes']} of {item['transitions']} pass transition(s) across "
+                f"{item['passes_compared']} passes{flag}"
+            )
+        lines.append("")
+    return lines
+
+
+def _meta_text(meta: Dict[str, Any], key: str, default: str = "") -> str:
+    value = meta.get(key)
+    if value is None:
+        return default
+    text = " ".join(str(value).split())
+    return text or default
+
+
 def render_summary(
     records: List[Dict[str, Any]],
     *,
     capture_label: str,
     screens: str = "",
     malformed: int = 0,
+    meta: Optional[Dict[str, Any]] = None,
+    run_mode: str = "",
+    pinning_verdict: str = "",
+    static_endpoints_file: str = "",
 ) -> str:
     """Render the full SUMMARY.md content (without writing it)."""
+    meta = meta or {}
     timestamps = sorted(
         str(r.get("timestamp")) for r in records if r.get("timestamp")
     )
@@ -372,6 +725,19 @@ def render_summary(
     generated = (
         datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     )
+
+    resolved_mode = (run_mode or _meta_text(meta, "run_mode") or "live").lower()
+    if resolved_mode not in ("live", "static"):
+        resolved_mode = "live"
+    verdict = (
+        pinning_verdict
+        or _meta_text(meta, "pinning_verdict")
+        or _meta_text(meta, "pinning_verdict_label")
+        or "not checked"
+    )
+    pass_count = monitor_pass_count(meta)
+    screens_value = screens if screens else _meta_text(meta, "screens", "")
+    static_file = static_endpoints_file or _meta_text(meta, "static_endpoints_file", "")
 
     groups: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     for record in records:
@@ -407,14 +773,31 @@ def render_summary(
         "> Auto-generated from a locally redacted capture. Review it yourself before sharing."
     )
     lines.append("")
+    mode_label = "static analysis fallback" if resolved_mode == "static" else "live capture"
+    lines.append(f"- **Run mode:** {mode_label} (`{resolved_mode}`)")
+    lines.append(f"- **Pinning verdict:** {verdict}")
+    lines.append(f"- **Monitor passes:** {pass_count}")
     lines.append(f"- **Capture file:** `{capture_label}`")
     lines.append(f"- **Capture time:** {start} → {end} ({len(records)} requests)")
     lines.append(f"- **Unique endpoints:** {len(ordered)}")
-    lines.append(f"- **Interactive screens visited:** {_clean_screens(screens)}")
+    lines.append(f"- **Interactive screens visited:** {_clean_screens(screens_value)}")
     lines.append(f"- **Generated:** {generated}")
+    if static_file:
+        lines.append(f"- **Static endpoints file:** `{static_file}`")
     if malformed:
         lines.append(f"- **Malformed capture lines skipped:** {malformed}")
     lines.append("")
+
+    if resolved_mode == "static" and not records:
+        lines.append(
+            "_No live HTTP traffic was decrypted (certificate pinning likely). "
+            "See STATIC_ENDPOINTS.md for endpoints found by static analysis._"
+        )
+        lines.append("")
+
+    lines.append("## Fields that changed between monitor passes")
+    lines.append("")
+    lines.extend(_render_changed_body(records, meta))
 
     lines.append("## Unique endpoints")
     lines.append("")
@@ -524,19 +907,36 @@ def render_summary(
 
 
 def summarize_capture(
-    capture_path: Path, *, screens: str = "", out_path: Optional[Path] = None
+    capture_path: Path,
+    *,
+    screens: str = "",
+    out_path: Optional[Path] = None,
+    meta_path: Optional[Path] = None,
+    run_mode: str = "",
+    pinning_verdict: str = "",
+    allow_empty: bool = False,
 ) -> Tuple[int, Optional[Path], str]:
     """Summarize a capture with secret self-scan. Returns (exit_code, out_path, message)."""
+    meta = load_meta(meta_path)
     if not capture_path.exists():
-        return 2, None, f"Capture file not found: {capture_path}"
-    records, malformed = load_records(capture_path)
-    if not records:
+        if allow_empty:
+            records: List[Dict[str, Any]] = []
+            malformed = 0
+        else:
+            return 2, None, f"Capture file not found: {capture_path}"
+    else:
+        records, malformed = load_records(capture_path)
+    resolved_mode = (run_mode or str(meta.get("run_mode") or "live")).lower()
+    if not records and not (allow_empty or resolved_mode == "static"):
         return 1, None, f"No captured requests found in {capture_path}"
     summary = render_summary(
         records,
         capture_label=capture_path.name,
         screens=screens,
         malformed=malformed,
+        meta=meta,
+        run_mode=run_mode,
+        pinning_verdict=pinning_verdict,
     )
     findings = scan_for_secrets(summary)
     if findings:
@@ -554,6 +954,17 @@ def summarize_capture(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(summary, encoding="utf-8")
     return 0, target, f"Wrote {target} ({len(records)} requests)"
+
+
+def check_summary_file(path: Path) -> Tuple[int, List[Dict[str, Any]], str]:
+    """Re-run the secret scan on an existing summary file before sharing."""
+    if not path.exists():
+        return 2, [], f"File not found: {path}"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    findings = scan_for_secrets(text)
+    if findings:
+        return 1, findings, f"Secret self-scan FAILED for {path}"
+    return 0, [], f"Secret self-scan passed for {path}"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -575,12 +986,54 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Output path (default: tools/discovery/captures/SUMMARY.md)",
     )
+    parser.add_argument(
+        "--meta",
+        default=None,
+        help="Run metadata JSON written by discover.sh",
+    )
+    parser.add_argument(
+        "--run-mode",
+        default="",
+        choices=["", "live", "static"],
+        help="Override run mode recorded in the header",
+    )
+    parser.add_argument(
+        "--pinning-verdict",
+        default="",
+        help="Override pinning verdict recorded in the header",
+    )
+    parser.add_argument(
+        "--allow-empty",
+        action="store_true",
+        help="Allow an empty/missing capture (static fallback runs)",
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Only secret-scan an existing file (with --out) and exit",
+    )
     return parser
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
-    capture_path = Path(args.capture) if args.capture else find_latest_capture()
+    out_path = Path(args.out) if args.out else None
+    if args.check_only:
+        target = out_path or (DEFAULT_CAPTURE_DIR / "SUMMARY.md")
+        code, findings, message = check_summary_file(target)
+        print(message, file=sys.stdout if code == 0 else sys.stderr)
+        for item in findings:
+            print(
+                f"  - {item['kind']} (line {item['line']}): {item['excerpt']}",
+                file=sys.stderr,
+            )
+        return code
+    if args.capture:
+        capture_path: Optional[Path] = Path(args.capture)
+    else:
+        capture_path = find_latest_capture()
+        if capture_path is None and args.allow_empty and out_path is not None:
+            capture_path = out_path.parent / "capture-empty.jsonl"
     if capture_path is None:
         print(
             "No capture files found. Run capture.sh first (looked in "
@@ -588,9 +1041,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             file=sys.stderr,
         )
         return 1
-    out_path = Path(args.out) if args.out else None
+    meta_path = Path(args.meta) if args.meta else None
     code, written, message = summarize_capture(
-        capture_path, screens=args.screens, out_path=out_path
+        capture_path,
+        screens=args.screens,
+        out_path=out_path,
+        meta_path=meta_path,
+        run_mode=args.run_mode,
+        pinning_verdict=args.pinning_verdict,
+        allow_empty=args.allow_empty,
     )
     if code != 0:
         print(message, file=sys.stderr)
