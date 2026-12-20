@@ -169,6 +169,30 @@ What is in place:
   universities. No load/performance testing, no CI config, no Docker/deploy
   configuration, and no real NYU hall seed data were added.
 
+### Safety hardening + real-data pass
+
+Run locally on simulated data only; no emulator was started, no vendor app was
+installed and `npm run discover` was not run in this pass.
+
+| Item | What changed | Test / evidence | Commit |
+| --- | --- | --- | --- |
+| Subtree-aware crawler deny (hand hotfix kept) | `evaluate_screen` and `detect_blocking_dialog` read the candidate's whole subtree (`text`, `content-desc`, `resource-id`) instead of only the element's own `node.label`, so a clickable container whose child says `Pay $2.25` is blocked. Resource-id separators are normalized for matching, and the remaining `label = node.label` sites were audited/replaced. | `test_clickable_container_with_child_pay_is_blocked`, `test_clickable_container_with_child_start_cycle_is_blocked`, `test_content_desc_only_child_add_funds_is_blocked`, `test_resource_id_only_pay_child_is_blocked`, `test_positive_control_washer_available_child_stays_candidate`; fixtures `container_*.xml`. | `b21cfe4` |
+| Screen-level loophole | Removed the `screen_denied and not list_items and not non_item_allowed` bypass; per-candidate subtree deny check runs on every candidate regardless of lists/allow-list. Dialogs and bottom sheets with deny text always press Back and record `blocked`. Denied controls are logged as skipped (`blocked: deny phrase`). | `test_list_screen_with_deny_row_still_browses_safe_rows`, `test_bottom_sheet_with_deny_phrase_blocks_screen`, `test_blocked_bottom_sheet_presses_back`; fixtures `room_mixed_rows.xml`, `sheet_pay.xml`. | `27f4f18` |
+| Cleanup / traps / self-heal / `--cleanup` | `discover.sh` now traps `EXIT`, `INT`, `TERM`, `HUP` (clears proxy on `spin-discovery`, stops `mitmdump`, releases lock, prints resume hint); capture writes `.state/mitmdump.pid`; a startup self-heal and `--cleanup` stop a stale mitmdump from that PID file (only if its command line mentions mitmdump) and clear a non-default `http_proxy` on the `spin-discovery` emulator only; a live `.lock` makes `--cleanup` exit 3. | Manual local simulations: stale same-name process stopped and PID file removed; non-mitmdump PID left alive; live lock → `--cleanup` exit 3. **Caveat:** no live emulator/proxy was touched in this pass. | `27f4f18` |
+| Device targeting | Every `adb` call in `discover.sh` uses `-s "$SERIAL"` resolved from `spin-discovery` (or `ANDROID_SERIAL`); `install_cert.sh` and `setup_emulator.sh` now refuse any AVD other than `spin-discovery`/`SPIN_AVD_NAME`; `pull_apk_from_phone.sh` resolves a single serial and `adb_cmd` refuses to run without `-s`. | `shellcheck tools/discovery/*.sh`; `bash -n`; grep audit; unit tests for `apk_tools.py` (passes `--serial`). | `27f4f18` |
+| Cert stage SELinux | `install_cert.sh` runs `setenforce 0` on the resolved `spin-discovery` device before the tmpfs mount, logs `SELinux: Enforcing -> Permissive` (or warns if still Enforcing), and re-applies every run. | `bash -n`, `shellcheck`; static review only (no emulator run). | `27f4f18` |
+| `pull_apk_from_phone.sh` bash 3.2 | Replaced `mapfile` with a `while IFS= read`/awk device list; macOS bash 3.2 syntax check passes. | `/bin/bash -n tools/discovery/pull_apk_from_phone.sh`; `shellcheck tools/discovery/*.sh` clean. | `27f4f18` |
+| Share step hygiene | Re-scans the exact bytes copied into `docs/discovery/<date>/`; stages only those relative paths via a temp `GIT_INDEX_FILE` (never `git add -A`); pushes only `refs/heads/<summary-branch>`; restores the starting branch's working tree (including pre-existing files/empty dirs); removes the local branch if push fails (no partial commit). `--no-push` returns 0. | `test_share_refuses_secret_and_commits_only_reviewed_files`, `test_share_pushes_to_remote`, `test_share_scans_exact_copied_bytes`, `test_share_push_failure_removes_local_branch_and_restores_tree`, `test_share_restores_pre_existing_docs_file_and_clean_tree`. | `27f4f18` |
+| Real seed (400 Broome Street) | Replaced fictional seed with **400 Broome Street** (1 building, 1 room `Laundry Room`, floor `B1`, 12 machines: washers W26–W31 at 60 min, dryers D26–D31 at 54 min/$1.00; W26/W27/W28 and D26/D27/D28 are confirmed visible numbers; 29–31 are clearly labeled estimate placeholders in `apps/server/seed/README.md`). `external_id` stays `null` with a TODO(discovery) note. Server/e2e tests updated to the new ids/labels/counts. | `npm run seed:validate` → 1 building, 1 room, 12 machines; `npm test` 65 server tests pass. | `fd3bccc` |
+| UI QA on simulated data + screenshots | `npm run e2e`: phone room grid now two columns on narrow screens (labels/symbols no longer clipped); sheet pill shows the state symbol; state symbols are distinct shapes (`✓` free, `■` in use, `◐` finishing, `✕` broken, `?` unknown) plus text and border style; `updated Ns ago` shown on every card; countdown tick asserted. Refreshed `docs/screenshots/{home,room,machine-sheet}.png`, added `room-all-states.png` (test-only status route fixture covering all five states). | `npm run e2e` passes; all four screenshots are 390×844; `npm run typecheck`; `npm run build`. | `8503dc1` |
+
+**Skipped / not done in this pass:** no real emulator, vendor app, mitmdump,
+`npm run discover`, or live `adb`/proxy cleanup was run (explicitly out of
+scope). The `setenforce 0` + tmpfs cert flow, stale-proxy clearing on a real
+device, and `pull_apk_from_phone.sh` against a real phone are statically/unit
+validated only. `react`/`apps/web` has no standalone unit-test runner; UI
+checks are the Playwright e2e test.
+
 ## Discovery automation
 
 `npm run discover` (wrapper for `tools/discovery/discover.sh`) replaces the
@@ -457,8 +481,21 @@ Ambiguities resolved during the build (change any of these if you disagree):
   production server on port 4173 with a temp SQLite DB (`os.tmpdir()`),
   `STATUS_SOURCES=simulated,report`, 2 s poll, generous report rate limits, and
   cleans up on exit. The spec posts a `started` report for
-  `waverly-garden-w1` (UUID `X-Device-Id`) so the countdown card is
+  `400-broome-laundry-w26` (UUID `X-Device-Id`) so the countdown card is
   deterministic; screenshots are captured at 390×844 after the sheet animation.
+  A test-only Playwright route fixture (`stateShowcase()`) feeds a
+  deterministic all-five-states room for `room-all-states.png`.
+
+
+### Safety hardening + real-data decisions
+
+- **Real seed shape.** `400-broome-street` → room `400-broome-laundry` ("Laundry Room", floor `B1`) with 6 washers (`W26`–`W31`, 60-minute washers, front-load Maytag/Hercules) and 6 dryers (`D26`–`D31`, 54 minutes for $1.00). Confirmed visible numbers 26–28 are exact; 29–31 are placeholders noted as estimates (JSON has no comments). All `external_id: null` with the `TODO(discovery)` note; fill from the live capture later. Tests use machine `400-broome-laundry-w26`.
+- **Phone room grid.** On viewports under 560 px the room grid renders at most 2 columns and assigns cards by sequence (so 6-machine banks read as 3 rows of 2 and never clip labels/marks); at ≥560 px it restores the original position-aware grid (`position_x`/`position_y`). This is a layout fix only, no feature change.
+- **State shapes.** Symbols were changed to distinct shapes (`✓` free, `■` in use, `◐` finishing, `✕` broken, `?` unknown); cards also use solid/hollow mark styling, dashed border for unknown, and strikethrough for broken. The machine sheet pill shows the same symbol next to its label.
+- **All-states e2e fixture.** The all-states screenshot test intercepts `GET **/api/rooms/*/status` in Playwright and serves a deterministic fixture (one machine per state plus counts) after the real server-backed flow has already run; the production data path is still exercised by the first part of the e2e test. This is test-only and not shipped in the app.
+- **Share cleanup semantics.** `share_summary.py` now builds the commit with a temporary index so the checked-out branch, index, and working tree are untouched at the end (it never runs `git checkout` or `git add`), removes the temporary summary branch on push failure, and stages only the relative summary paths. `--no-push` returns 0 because a local branch is a valid outcome.
+- **Stale-process safety.** `discover.sh --cleanup` only stops a PID from `.state/mitmdump.pid` when `ps -p` shows a command line containing `mitmdump`, and only clears `http_proxy` on a serial that resolves to the `spin-discovery` AVD; it exits 3 if a live `.lock` indicates another discovery run.
+- **SELinux for the cert overlay.** `install_cert.sh` calls `setenforce 0` on the discovery emulator right after `adb root` and before mounting the tmpfs; this is per-session (re-applied on each run, resets on reboot) and is logged with before/after `getenforce`. No other device is touched because the script refuses non-`spin-discovery` AVDs.
 
 ## Next 5 recommended tasks
 
