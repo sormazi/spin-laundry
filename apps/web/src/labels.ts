@@ -1,13 +1,15 @@
 /**
- * Human-readable labels and non-color symbols for machine states and sources.
- * State is always conveyed by text + a symbol + styling, never color alone.
+ * Human-readable labels and non-color symbols for machine states, sources,
+ * and trust/freshness bases. State is always conveyed by text + a symbol +
+ * styling, never color alone.
  */
-import type { MachineState } from '@spin/shared';
+import type { MachineState, StatusBasis } from '@spin/shared';
 
 export const STATE_LABELS: Record<MachineState, string> = {
   free: 'Free',
   in_use: 'In use',
   finishing: 'Finishing',
+  done_awaiting_pickup: 'Awaiting pickup',
   broken: 'Broken',
   unknown: 'Unknown',
 };
@@ -16,8 +18,21 @@ export const STATE_SYMBOLS: Record<MachineState, string> = {
   free: '✓', // check mark: open
   in_use: '■', // solid square: occupied
   finishing: '◐', // half-filled circle: nearly done
+  done_awaiting_pickup: '◉', // filled ring: cycle done, waiting for pickup
   broken: '✕', // cross: out of order
   unknown: '?', // question mark: no data
+};
+
+export const BASIS_LABELS: Record<StatusBasis, string> = {
+  timer: 'timer',
+  report: 'reported',
+  none: 'no recent data',
+};
+
+export const BASIS_SYMBOLS: Record<StatusBasis, string> = {
+  timer: '⏱',
+  report: '✎',
+  none: '∅',
 };
 
 export function stateLabel(state: MachineState): string {

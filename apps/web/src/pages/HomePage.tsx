@@ -1,7 +1,8 @@
 /**
- * Home screen: pick a building and room (remembered in localStorage), see a
- * live summary for the selected room at the top, and open the room view.
- * The summary polls the same 20s room-status endpoint while visible.
+ * Home / room picker. First visit shows a one-time onboarding picker that
+ * remembers the chosen building + room and lands on that room's grid. Later
+ * visits to /rooms show the live summary for the remembered room plus the
+ * building/room picker. (Launching "/" with a saved room redirects to /r/:id.)
  */
 import { useEffect, useState } from 'react';
 import type { BuildingSummary, RoomSummary } from '@spin/shared';
@@ -11,12 +12,14 @@ import { TopBar } from '../components/TopBar';
 import { useNow } from '../hooks/useNow';
 import { useRoomStatus } from '../hooks/useRoomStatus';
 import { loadLastRoom, saveLastRoom } from '../storage';
+import { navigate } from '../router';
 
 interface HomePageProps {
   intervalSec: number;
 }
 
 export function HomePage({ intervalSec }: HomePageProps) {
+  const [onboarding] = useState<boolean>(() => loadLastRoom() === null);
   const [buildings, setBuildings] = useState<BuildingSummary[] | null>(null);
   const [loadingBuildings, setLoadingBuildings] = useState(true);
   const [buildingsError, setBuildingsError] = useState<string | null>(null);
@@ -40,15 +43,15 @@ export function HomePage({ intervalSec }: HomePageProps) {
                 building.rooms.some((room) => room.id === last.roomId),
             )
           : undefined;
-        const initialBuilding = savedBuilding ?? response.buildings[0];
-        const initialRoom = savedBuilding
+        const savedRoom = savedBuilding
           ? savedBuilding.rooms.find((room) => room.id === last?.roomId)
-          : initialBuilding?.rooms[0];
-        if (initialBuilding && initialRoom) {
-          setSelectedBuildingId(initialBuilding.id);
-          setSelectedRoomId(initialRoom.id);
-          saveLastRoom({ buildingId: initialBuilding.id, roomId: initialRoom.id });
+          : undefined;
+        if (savedBuilding && savedRoom) {
+          setSelectedBuildingId(savedBuilding.id);
+          setSelectedRoomId(savedRoom.id);
+          saveLastRoom({ buildingId: savedBuilding.id, roomId: savedRoom.id });
         } else {
+          const initialBuilding = response.buildings[0];
           setSelectedBuildingId(initialBuilding?.id ?? null);
           setSelectedRoomId(null);
         }
@@ -85,6 +88,10 @@ export function HomePage({ intervalSec }: HomePageProps) {
     const building = buildings?.find((item) => item.id === buildingId);
     if (!building) return;
     setSelectedBuildingId(buildingId);
+    if (onboarding) {
+      setSelectedRoomId(null);
+      return;
+    }
     const keepRoom = building.rooms.find((room) => room.id === selectedRoomId);
     const nextRoom = keepRoom ?? building.rooms[0] ?? null;
     setSelectedRoomId(nextRoom?.id ?? null);
@@ -95,10 +102,13 @@ export function HomePage({ intervalSec }: HomePageProps) {
     if (!selectedBuildingId) return;
     setSelectedRoomId(room.id);
     saveLastRoom({ buildingId: selectedBuildingId, roomId: room.id });
+    if (onboarding) {
+      navigate(`/r/${encodeURIComponent(room.id)}`);
+    }
   };
 
   const summaryRoom: SummaryRoomInfo | null =
-    selectedBuilding && selectedRoom
+    !onboarding && selectedBuilding && selectedRoom
       ? {
           id: selectedRoom.id,
           buildingName: selectedBuilding.name,
@@ -111,7 +121,7 @@ export function HomePage({ intervalSec }: HomePageProps) {
     <div className="app-shell">
       <TopBar
         right={
-          <a className="top-link" href="#/about">
+          <a className="top-link" href="/about">
             About &amp; privacy
           </a>
         }
@@ -165,6 +175,17 @@ export function HomePage({ intervalSec }: HomePageProps) {
 
         {buildings && buildings.length > 0 && (
           <>
+            {onboarding && (
+              <section className="onboarding-card" aria-labelledby="onboarding-heading">
+                <p className="eyebrow">First time here</p>
+                <h2 id="onboarding-heading">Pick your laundry room</h2>
+                <p>
+                  Choose your building and room once. Spin remembers it on this device and takes
+                  you straight to your room’s grid next time — no account needed.
+                </p>
+              </section>
+            )}
+
             {summaryRoom && (
               <SummaryCard
                 room={summaryRoom}
@@ -201,9 +222,7 @@ export function HomePage({ intervalSec }: HomePageProps) {
 
               {selectedBuilding && (
                 <>
-                  <h2 className="rooms-heading">
-                    {selectedBuilding.name} laundry rooms
-                  </h2>
+                  <h2 className="rooms-heading">{selectedBuilding.name} laundry rooms</h2>
                   <div className="room-list">
                     {selectedBuilding.rooms.map((room) => {
                       const selected = room.id === selectedRoomId;
@@ -237,7 +256,9 @@ export function HomePage({ intervalSec }: HomePageProps) {
 
         <p className="page-footnote">
           Spin shows availability and student reports only. Laundry payments happen in the
-          vendor’s app — Spin never handles payments. <a href="#/about">About &amp; privacy</a>
+          vendor’s app — Spin never handles payments.{' '}
+          <a href="/admin/posters">Printable posters &amp; QR codes</a> ·{' '}
+          <a href="/about">About &amp; privacy</a>
         </p>
       </main>
     </div>
