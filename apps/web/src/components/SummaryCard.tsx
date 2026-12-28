@@ -67,7 +67,7 @@ export function SummaryCard({ room, status, loading, error, nowMs, onRetry }: Su
         <p className="summary-line muted">Live status is not available yet.</p>
       )}
 
-      <a className="primary-btn summary-cta" href={`#/room/${encodeURIComponent(room.id)}`}>
+      <a className="primary-btn summary-cta" href={`/r/${encodeURIComponent(room.id)}`}>
         <span>Open room</span>
         <span aria-hidden="true" className="cta-arrow">
           →

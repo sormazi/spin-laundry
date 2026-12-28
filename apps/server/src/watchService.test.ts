@@ -1,6 +1,7 @@
 /**
- * WatchService tests: firing next_free and cycle_done watches exactly once,
- * payload contents, and waiting when no machine is free yet.
+ * WatchService tests: firing next_free, cycle_done, and collect_nudge watches
+ * exactly once, payload contents and deep links, timer-end behaviour, and
+ * respecting a collected report.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { ensureSeeded } from './seed.js';
@@ -42,8 +43,10 @@ function setup() {
       staleAfterSec: 600,
       reportOverrideSec: 600,
       finishingThresholdSec: 300,
-      enabledSources: ['simulated'],
+      collectGraceSec: 600,
+      enabledSources: ['simulated', 'report'],
     }),
+    collectNudgeMin: 10,
     logger: { warn: () => undefined, error: () => undefined },
   });
   return {
@@ -83,23 +86,42 @@ function insertWatch(
   input: {
     id: string;
     deviceId?: string;
-    kind: 'next_free' | 'cycle_done';
+    kind: 'next_free' | 'cycle_done' | 'collect_nudge';
     roomId?: string;
     machineType?: MachineType;
     machineId?: string;
+    dueAt?: Date;
     createdAt: Date;
   },
 ): void {
   db.prepare(
-    `INSERT INTO watches (id, device_id, room_id, machine_type, machine_id, kind, created_at, fired_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+    `INSERT INTO watches
+       (id, device_id, room_id, machine_type, machine_id, kind, due_at, created_at, fired_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     input.id,
     input.deviceId ?? 'device-1',
     input.kind === 'next_free' ? input.roomId ?? null : null,
     input.kind === 'next_free' ? input.machineType ?? null : null,
-    input.kind === 'cycle_done' ? input.machineId ?? null : null,
+    input.kind === 'next_free' ? null : input.machineId ?? null,
     input.kind,
+    input.dueAt ? input.dueAt.toISOString() : null,
+    input.createdAt.toISOString(),
+  );
+}
+
+function insertReport(
+  db: Db,
+  input: { id: string; machineId: string; kind: string; createdAt: Date; cycleMinutes?: number },
+): void {
+  db.prepare(
+    `INSERT INTO reports (id, machine_id, device_id, kind, cycle_minutes, created_at)
+     VALUES (?, ?, 'device-1', ?, ?, ?)`,
+  ).run(
+    input.id,
+    input.machineId,
+    input.kind,
+    input.cycleMinutes ?? null,
     input.createdAt.toISOString(),
   );
 }
@@ -147,7 +169,7 @@ describe('WatchService next_free', () => {
     expect(sent[0]!.deviceId).toBe('device-1');
     expect(sent[0]!.payload).toMatchObject({
       title: 'A washer is free',
-      url: `/#/room/${roomId}`,
+      url: `/r/${roomId}`,
     });
     expect(sent[0]!.payload.body).toContain('Laundry Room');
     expect(readWatch(db, 'watch-next-free').fired_at).toBe(now().toISOString());
@@ -174,6 +196,33 @@ describe('WatchService next_free', () => {
     });
     expect((await watches.evaluateDue()).fired).toBe(0);
     expect(sent).toHaveLength(0);
+  });
+
+  it('waits through done_awaiting_pickup and fires when the timer auto-frees after grace', async () => {
+    const { db, watches, sent, now, setNow } = setup();
+    const machine = machinesInRoom(db, '400-broome-laundry', 'washer')[0]!;
+    const started = now();
+    insertObservations(db, [
+      obs(machine.id, 'in_use', started, new Date(started.getTime() + 60 * 60_000), 'report'),
+    ]);
+    insertWatch(db, {
+      id: 'watch-grace-free',
+      kind: 'next_free',
+      roomId: '400-broome-laundry',
+      machineType: 'washer',
+      createdAt: started,
+    });
+
+    // Cycle ends: awaiting pickup is not free yet.
+    setNow(new Date(started.getTime() + 60 * 60_000));
+    expect((await watches.evaluateDue()).fired).toBe(0);
+    expect(sent).toHaveLength(0);
+
+    // Grace period ends: resolver flips to free and the watch fires.
+    setNow(new Date(started.getTime() + 70 * 60_000 + 1000));
+    expect(await watches.evaluateDue()).toEqual({ fired: 1, checked: 1 });
+    expect(sent[0]!.payload.title).toBe('A washer is free');
+    expect(sent[0]!.payload.url).toBe('/r/400-broome-laundry');
   });
 });
 
@@ -203,16 +252,127 @@ describe('WatchService cycle_done', () => {
     expect(await watches.evaluateDue()).toEqual({ fired: 1, checked: 1 });
     expect(sent).toHaveLength(1);
     expect(sent[0]!.deviceId).toBe('device-2');
-    expect(sent[0]!.payload.title).toBe('Your laundry is done');
+    expect(sent[0]!.payload.title).toBe('Your cycle is done');
     expect(sent[0]!.payload.body).toContain(machine.label);
-    expect(sent[0]!.payload.url).toBe('/#/room/400-broome-laundry');
+    expect(sent[0]!.payload.url).toBe(`/m/${machine.id}`);
     expect(readWatch(db, 'watch-cycle').fired_at).toBe(now().toISOString());
 
-    expect((await watches.evaluateDue()).fired).toBe(0);
+    // The follow-up collect nudge exists but is neither due nor re-firing cycle_done.
+    expect(await watches.evaluateDue()).toEqual({ fired: 0, checked: 1 });
     expect(sent).toHaveLength(1);
   });
 
-  it('fires a started-report cycle_done watch when the report override expires and automation frees the machine', async () => {
+  it('fires at timer end (done_awaiting_pickup) and schedules the collect nudge', async () => {
+    const { db, watches, sent, now, setNow } = setup();
+    const machine = machinesInRoom(db, '400-broome-laundry', 'washer')[0]!;
+    const started = now();
+    const end = new Date(started.getTime() + 60 * 60_000);
+    insertObservations(db, [obs(machine.id, 'in_use', started, end, 'report')]);
+    insertReport(db, {
+      id: 'report-started',
+      machineId: machine.id,
+      kind: 'started',
+      createdAt: started,
+      cycleMinutes: 60,
+    });
+    insertWatch(db, {
+      id: 'watch-timer-done',
+      deviceId: 'device-2',
+      kind: 'cycle_done',
+      machineId: machine.id,
+      createdAt: started,
+    });
+
+    expect((await watches.evaluateDue()).fired).toBe(0);
+
+    // Timer elapses: state becomes done_awaiting_pickup and cycle_done fires.
+    setNow(end);
+    expect(await watches.evaluateDue()).toEqual({ fired: 1, checked: 1 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.payload).toMatchObject({
+      title: 'Your cycle is done',
+      url: `/m/${machine.id}`,
+    });
+
+    const nudge = db
+      .prepare(`SELECT * FROM watches WHERE kind = 'collect_nudge'`)
+      .get() as WatchDbRow;
+    expect(nudge).toMatchObject({
+      machine_id: machine.id,
+      device_id: 'device-2',
+      room_id: null,
+      machine_type: null,
+      due_at: new Date(end.getTime() + 10 * 60_000).toISOString(),
+      fired_at: null,
+    });
+
+    // One second before the nudge is due nothing fires.
+    setNow(new Date(end.getTime() + 10 * 60_000 - 1000));
+    expect(await watches.evaluateDue()).toEqual({ fired: 0, checked: 1 });
+    expect(sent).toHaveLength(1);
+
+    // COLLECT_NUDGE_MIN after done the nudge fires (machine still not collected).
+    setNow(new Date(end.getTime() + 10 * 60_000));
+    expect(await watches.evaluateDue()).toEqual({ fired: 1, checked: 1 });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.deviceId).toBe('device-2');
+    expect(sent[1]!.payload).toMatchObject({
+      title: 'Collect your laundry',
+      url: `/m/${machine.id}`,
+    });
+    expect(sent[1]!.payload.body).toContain(machine.label);
+    expect(nudge.id).toBeTruthy();
+    expect(readWatch(db, nudge.id).fired_at).toBe(now().toISOString());
+
+    // Single-fire: evaluating again does nothing.
+    expect(await watches.evaluateDue()).toEqual({ fired: 0, checked: 0 });
+  });
+
+  it('skips the collect nudge when someone marks the machine collected', async () => {
+    const { db, watches, sent, now, setNow } = setup();
+    const machine = machinesInRoom(db, '400-broome-laundry', 'washer')[0]!;
+    const started = now();
+    const end = new Date(started.getTime() + 60 * 60_000);
+    insertObservations(db, [obs(machine.id, 'in_use', started, end, 'report')]);
+    insertReport(db, {
+      id: 'report-started-2',
+      machineId: machine.id,
+      kind: 'started',
+      createdAt: started,
+      cycleMinutes: 60,
+    });
+    insertWatch(db, {
+      id: 'watch-timer-collected',
+      kind: 'cycle_done',
+      machineId: machine.id,
+      createdAt: started,
+    });
+
+    setNow(end);
+    expect((await watches.evaluateDue()).fired).toBe(1);
+    expect(sent).toHaveLength(1);
+
+    // Someone taps "Collected" two minutes after the cycle ends.
+    setNow(new Date(end.getTime() + 2 * 60_000));
+    insertReport(db, {
+      id: 'report-collected',
+      machineId: machine.id,
+      kind: 'collected',
+      createdAt: now(),
+    });
+    insertObservations(db, [obs(machine.id, 'free', now(), undefined, 'report')]);
+
+    // At nudge time the watched machine was collected, so no nudge is sent.
+    setNow(new Date(end.getTime() + 10 * 60_000));
+    expect(await watches.evaluateDue()).toEqual({ fired: 0, checked: 1 });
+    expect(sent).toHaveLength(1);
+    const nudge = db
+      .prepare(`SELECT * FROM watches WHERE kind = 'collect_nudge'`)
+      .get() as WatchDbRow;
+    expect(nudge.fired_at).toBe(now().toISOString());
+  });
+
+  it('fires a started-report cycle_done watch at the timer end instead of waiting for free', async () => {
     const { db, watches, sent, now, setNow } = setup();
     const machine = machinesInRoom(db, '400-broome-laundry', 'washer')[0]!;
     insertWatch(db, {
@@ -240,12 +400,10 @@ describe('WatchService cycle_done', () => {
     setNow(new Date(created.getTime() + 20 * 60_000));
     expect((await watches.evaluateDue()).fired).toBe(0);
 
-    // After the estimated end, the report override expires and the fresh
-    // automated free observation wins.
-    setNow(new Date(created.getTime() + 36 * 60_000));
-    insertObservations(db, [obs(machine.id, 'free', now())]);
+    // At the estimated end the machine awaits pickup and the watch fires.
+    setNow(new Date(created.getTime() + 35 * 60_000));
     expect((await watches.evaluateDue()).fired).toBe(1);
-    expect(sent[0]!.payload.title).toBe('Your laundry is done');
+    expect(sent[0]!.payload.title).toBe('Your cycle is done');
   });
 });
 
@@ -259,6 +417,7 @@ describe('mapWatchRow', () => {
         machine_type: 'washer',
         machine_id: null,
         kind: 'next_free',
+        due_at: null,
         created_at: '2025-01-01T00:00:00.000Z',
         fired_at: null,
       }),

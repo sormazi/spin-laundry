@@ -5,9 +5,14 @@ shows which washers and dryers are free, in use, finishing, or broken in each
 laundry room, with live countdowns, student reports, "notify me" watches, and
 Web Push notifications.
 
-Spin ships with a realistic **simulated** data source so it works fully offline
-out of the box. A vendor integration point (`HerculesSource`) is stubbed and
-ready for real API details gathered with [`tools/discovery/`](tools/discovery/README.md).
+Spin's live data comes from **student self-reports** (`STATUS_SOURCES=report`
+by default), with deterministic timers doing most of the work: one tap starts a
+room-wide countdown, the resolver moves it through `finishing` to
+`done_awaiting_pickup`, and it frees itself after a grace period. A realistic
+**simulated** source remains for local demos (`STATUS_SOURCES=simulated,report`).
+The vendor integration point (`HerculesSource`) is kept as a disabled stub (not
+viable via the resident app; requires a vendor/NYU partnership); discovery notes
+live in [`tools/discovery/`](tools/discovery/README.md).
 
 > The included buildings, rooms, and machines are **fictional**. Replace
 > `apps/server/seed/locations.json` now contains the real 400 Broome Street room.
@@ -22,9 +27,11 @@ npm install        # install all workspaces (shared, server, web)
 npm run dev        # one command: Fastify on :3000 + Vite PWA on :5173
 ```
 
-Open <http://localhost:5173>. You should see three seeded buildings, rooms with
-washers and dryers, and statuses that change as the simulated source polls.
-Vite proxies `/api` to the server on port 3000.
+Open <http://localhost:5173>. You should see the seeded 400 Broome Street
+building and its Laundry Room grid. With the default `report` source machines
+start as `unknown` until someone reports; for a lively local demo run
+`STATUS_SOURCES=simulated,report npm run dev`. Vite proxies `/api` to the server
+on port 3000.
 
 Production-style single-port run:
 
@@ -50,38 +57,48 @@ values are treated as unset.
 | `npm run seed:reset` | Wipes buildings/rooms/machines (and machine-scoped data) and reseeds from `locations.json`. |
 | `npm run test:discovery` | Runs the Python discovery-toolkit tests (uses `tools/discovery/.venv` if present, else `python3 -m pytest`). |
 | `npm run discover` | Guided, resumable discovery on an Android emulator (`tools/discovery/discover.sh`). See its README; safe to re-run with `--resume` / `--from <stage>`. |
-| `npm run e2e` | Builds everything, starts the production server with a temp DB and simulated data, and runs the Playwright phone-sized UI test (saves screenshots to `docs/screenshots/`). |
+| `npm run e2e` | Builds everything, starts the production server with a temp DB and simulated + report data, and runs the Playwright phone-sized UI tests (start/correction flow, deep links, posters, all-state screenshots). |
 
 ## How status works (short version)
 
 1. Every status comes from a pluggable `StatusSource` that emits
    `MachineObservation { machineId, state, estimatedEndAt?, observedAt, source, confidence }`.
-2. Enabled sources (`STATUS_SOURCES`, default `simulated,report`) are polled by a
-   background poller (`POLL_INTERVAL_SEC`, default 90 s) with exponential
-   backoff on failure (capped at 15 minutes). Devices only ever talk to Spin.
-3. The **report source** turns `reports` rows into observations. In the pure
-   resolver, an active student report beats automated sources (10 minutes by
-   default, or until the estimated end for "I just started this").
-4. Otherwise the freshest observation wins (ties break on confidence, then
+2. Enabled sources (`STATUS_SOURCES`, default `report`; `simulated,report` for
+   local demo) are polled by a background poller (`POLL_INTERVAL_SEC`, default
+   90 s) with exponential backoff on failure (capped at 15 minutes). Devices
+   only ever talk to Spin.
+3. The **report source** turns `reports` rows into observations:
+   `started` (with optional `cycleMinutes`), `wrong`, `broken`, `fixed`
+   ("It's free"), and `collected`. In the pure resolver, an active student
+   report beats automated sources (10 minutes by default for corrections).
+4. A timed `started` report drives a deterministic lifecycle: `in_use` until
+   under 5 minutes remain → `finishing` → `done_awaiting_pickup` at the
+   estimated end → `free` after `COLLECT_GRACE_SEC` (default 10 min). Tapping
+   "Collected" or "It's free" frees it immediately.
+5. Otherwise the freshest observation wins (ties break on confidence, then
    source name). Automated observations older than `STALE_AFTER_SEC` (600 s)
-   become `unknown`; `in_use` with under 5 minutes left becomes `finishing`.
-5. `GET /api/rooms/:id/status` runs the resolver; the PWA polls it every 20 s
-   while the tab is visible.
+   become `unknown`.
+6. `GET /api/rooms/:id/status` runs the resolver; the PWA polls it every 20 s
+   while the tab is visible. Every machine view carries a `basis` (`timer`,
+   `report`, `none`) that the UI shows as a text + icon trust badge.
 
 There are three sources:
 
-- **`simulated`** (default): offline demo with realistic 30–40 min washers,
-  45–60 min dryers, busier evenings/weekends, and occasional broken machines.
-- **`report`**: student reports stored in `reports` — "I just started this",
-  "status looks wrong", "report broken", "it's fixed".
-- **`hercules`**: **stub** for the CP Hercules vendor API. It logs once and
+- **`report`** (default): student reports stored in `reports` — "Start this
+  machine", "In use (~Nm)", "It's free", "Broken", "Collected", and "status
+  looks wrong".
+- **`simulated`** (local demo only): offline demo with realistic 30–40 min
+  washers, 45–60 min dryers, busier evenings/weekends, and occasional broken
+  machines. Enable with `STATUS_SOURCES=simulated,report`.
+- **`hercules`**: disabled **stub** for the CP Hercules vendor API (not viable
+  via the resident app; requires a vendor/NYU partnership). It logs once and
   returns `[]` unless `HERCULES_BASE_URL`, `HERCULES_AUTH_TOKEN`, and
   `HERCULES_LOCATION_IDS` are set, and even when configured it makes no network
   call until the `TODO(discovery)` placeholders are filled in. With
   `STATUS_SOURCES=hercules`, the server still runs and machines show `unknown`.
 
-`STATUS_SOURCES=report` is the kill switch: no automated sources are constructed
-or polled. Disabling a source also immediately hides its historical observations
+`STATUS_SOURCES=report` (the default) disables automated sources entirely: none
+are constructed or polled. Disabling a source also immediately hides its historical observations
 from the API.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the data flow and how to add a new
@@ -97,7 +114,8 @@ anonymous UUID header `X-Device-Id` generated and stored by the browser.
 | --- | --- | --- |
 | `GET` | `/api/buildings` | Buildings with their rooms and washer/dryer counts. |
 | `GET` | `/api/rooms/:id/status` | Resolved status for every machine in a room, counts, and "next free in ~N min" estimates. `404` for unknown rooms. |
-| `POST` | `/api/machines/:id/reports` | Body `{ "kind": "started" \| "wrong" \| "broken" \| "fixed" }`. Requires `X-Device-Id`. Rate-limited per device and per IP (defaults 10 / 30 per 10 min), returns `201` and refreshes the report source immediately. |
+| `GET` | `/api/machines/:id` | Machine lookup (`id`, `roomId`, `type`, `label`, `cycleMinutes`) for `/m/:machineId` deep links. |
+| `POST` | `/api/machines/:id/reports` | Body `{ "kind": "started" \| "wrong" \| "broken" \| "fixed" \| "collected", "cycleMinutes"?: number }`. Requires `X-Device-Id`. Rate-limited per device and per IP (defaults 10 / 30 per 10 min), returns `201` and refreshes the report source immediately. |
 | `POST` | `/api/watches` | Create a watch: `{ "kind": "next_free", "roomId", "machineType" }` or `{ "kind": "cycle_done", "machineId" }`. Requires `X-Device-Id`. |
 | `DELETE` | `/api/watches/:id` | Cancel a watch owned by this device. |
 | `POST` | `/api/push/subscribe` | Store a browser PushSubscription (`{ endpoint, keys: { p256dh, auth } }`). Requires `X-Device-Id`. |
@@ -109,10 +127,23 @@ anonymous UUID header `X-Device-Id` generated and stored by the browser.
 - The web app is a PWA (manifest + service worker via `vite-plugin-pwa`,
   installable, standalone display, icons in `apps/web/public/icons/`).
   `npm run build && npm start` serves everything from one port.
+- **Deep links** work in the PWA with client-side routing: `/r/:roomId` opens a
+  room, `/m/:machineId` opens that machine's sheet, and
+  `/m/:machineId?action=start` focuses "Start this machine" (QR stickers).
+  First visit shows a one-time room picker; the chosen building + room is
+  remembered and launching `/` lands on that room's grid.
+- **Adoption kit** (in-app): "Invite your floor" shares `/r/:roomId`, and
+  `/admin/posters` renders a print-friendly room poster plus per-machine QR
+  sheet (QR → `/m/:machineId?action=start`), labelled "Only post with building
+  permission." About shows a per-device "You've helped N loads." count.
 - **Web Push** is enabled only when both `VAPID_PUBLIC_KEY` and
   `VAPID_PRIVATE_KEY` are set (generate with `npx web-push generate-vapid-keys`).
-  Without them, "notify me" buttons are hidden. On iOS, web push requires the
-  app to be added to the Home Screen; the UI shows a hint.
+  Without them, push controls are hidden and the iOS "install to home screen"
+  hint is shown. Watches are single-fire (`fired_at`): a room+type free-up
+  watch, "Your cycle is done" at timer end (with a remembered default-on toggle
+  on one-tap starts), and a "Collect your laundry" nudge `COLLECT_NUDGE_MIN`
+  (default 10) after done unless marked collected. On iOS, web push requires
+  the app to be added to the Home Screen; the UI shows a hint.
 - **Payments** are never processed in Spin. The machine sheet's "Pay in vendor
   app" link uses `PAY_DEEPLINK_URL` if set, otherwise falls back to the App
   Store / Google Play. The vendor's name, logo, and brand colors are not used.

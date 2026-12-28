@@ -1,12 +1,16 @@
 /**
- * Browser storage helpers: anonymous device id, last selected room, and
- * personal "I just started this" countdown timestamps. All localStorage access
+ * Browser storage helpers: anonymous device id, last selected room, personal
+ * "I just started this" countdown timestamps, the remembered notify-on-start
+ * preference, and the per-device helped-loads counter. All localStorage access
  * is wrapped so private browsing / disabled storage never crashes the app.
  */
 
 export const DEVICE_ID_KEY = 'spin:deviceId';
 export const LAST_ROOM_KEY = 'spin:lastRoom';
 const PERSONAL_PREFIX = 'spin:personalStart:';
+const PERSONAL_CYCLE_PREFIX = 'spin:personalCycle:';
+const NOTIFY_ON_START_KEY = 'spin:notifyOnStart';
+const HELPED_LOADS_KEY = 'spin:helpedLoads';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -94,7 +98,7 @@ export function saveLastRoom(room: LastRoom): void {
   safeSet(LAST_ROOM_KEY, JSON.stringify(room));
 }
 
-/** Epoch ms when the student tapped "I just started this", or null. */
+/** Epoch ms when the student tapped "Start this machine", or null. */
 export function readPersonalStart(machineId: string): number | null {
   const raw = safeGet(`${PERSONAL_PREFIX}${machineId}`);
   if (!raw) return null;
@@ -102,10 +106,52 @@ export function readPersonalStart(machineId: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-export function writePersonalStart(machineId: string, timestampMs: number): void {
+/** Cycle length chosen when the personal countdown was started, or null. */
+export function readPersonalCycleMinutes(machineId: string): number | null {
+  const raw = safeGet(`${PERSONAL_CYCLE_PREFIX}${machineId}`);
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function writePersonalStart(
+  machineId: string,
+  timestampMs: number,
+  cycleMinutes?: number,
+): void {
   safeSet(`${PERSONAL_PREFIX}${machineId}`, String(timestampMs));
+  if (cycleMinutes !== undefined) {
+    safeSet(`${PERSONAL_CYCLE_PREFIX}${machineId}`, String(cycleMinutes));
+  }
 }
 
 export function clearPersonalStart(machineId: string): void {
   safeRemove(`${PERSONAL_PREFIX}${machineId}`);
+  safeRemove(`${PERSONAL_CYCLE_PREFIX}${machineId}`);
+}
+
+/** Remembered "Notify me when done" toggle for one-tap starts (default on). */
+export function readNotifyOnStart(): boolean {
+  const raw = safeGet(NOTIFY_ON_START_KEY);
+  if (raw === '0') return false;
+  if (raw === '1') return true;
+  return true;
+}
+
+export function writeNotifyOnStart(enabled: boolean): void {
+  safeSet(NOTIFY_ON_START_KEY, enabled ? '1' : '0');
+}
+
+/** Per-device count of loads this browser has reported (no accounts). */
+export function readHelpedLoads(): number {
+  const raw = safeGet(HELPED_LOADS_KEY);
+  if (!raw) return 0;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+export function incrementHelpedLoads(): number {
+  const next = readHelpedLoads() + 1;
+  safeSet(HELPED_LOADS_KEY, String(next));
+  return next;
 }

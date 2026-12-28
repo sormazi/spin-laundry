@@ -4,14 +4,16 @@
  * never handled by Spin.
  */
 import { TopBar } from '../components/TopBar';
+import { readHelpedLoads } from '../storage';
 
 export function AboutPage() {
+  const helpedLoads = readHelpedLoads();
   return (
     <div className="app-shell">
       <TopBar
-        back={{ href: '#/', label: 'Rooms' }}
+        back={{ href: '/rooms', label: 'Rooms' }}
         right={
-          <a className="top-link" href="#/">
+          <a className="top-link" href="/rooms">
             Home
           </a>
         }
@@ -25,6 +27,16 @@ export function AboutPage() {
             campus. It is deliberately small: no accounts, no payments, no tracking.
           </p>
         </header>
+
+        <section className="prose-card helped-card" aria-label="Your contribution">
+          <h2>Your help</h2>
+          <p className="helped-count">
+            You've helped {helpedLoads} load{helpedLoads === 1 ? '' : 's'}.
+          </p>
+          <p>
+            That’s this device’s own count of reports you’ve sent. No account, no leaderboard.
+          </p>
+        </section>
 
         <section className="prose-card">
           <h2>No accounts</h2>
@@ -42,6 +54,7 @@ export function AboutPage() {
           <ul>
             <li>The anonymous device ID used for API requests.</li>
             <li>Your last selected building and laundry room.</li>
+            <li>Your remembered “notify me when done” toggle and your local helped-loads count.</li>
             <li>
               Personal “I just started this” countdown start times and the IDs of watches you
               created, so the buttons show the right state when you come back.
@@ -101,8 +114,11 @@ export function AboutPage() {
         </section>
 
         <div className="about-actions">
-          <a className="primary-btn" href="#/">
+          <a className="primary-btn" href="/rooms">
             Back to rooms
+          </a>
+          <a className="secondary-btn" href="/admin/posters">
+            Printable posters &amp; QR sheet
           </a>
         </div>
       </main>

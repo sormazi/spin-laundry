@@ -4,7 +4,13 @@
  * JSON shapes the web app can rely on.
  */
 
-import type { MachineState, MachineType, ReportKind, WatchKind } from './types.js';
+import type {
+  MachineState,
+  MachineType,
+  ReportKind,
+  StatusBasis,
+  WatchKind,
+} from './types.js';
 
 export interface RoomSummary {
   id: string;
@@ -30,6 +36,7 @@ export interface TypeCounts {
   total: number;
   inUse: number;
   finishing: number;
+  doneAwaitingPickup: number;
   broken: number;
   unknown: number;
 }
@@ -43,6 +50,8 @@ export interface MachineStatusView {
   positionY: number;
   state: MachineState;
   estimatedEndAt: string | null;
+  autoFreeAt: string | null;
+  basis: StatusBasis;
   source: string | null;
   lastUpdated: string | null;
   confidence: number | null;
@@ -63,12 +72,21 @@ export interface RoomStatusResponse {
   counts: Record<MachineType, TypeCounts>;
 }
 
+export interface MachineLookupResponse {
+  id: string;
+  roomId: string;
+  type: MachineType;
+  label: string;
+  cycleMinutes: number;
+}
+
 export interface ReportResponse {
   report: {
     id: string;
     machineId: string;
     deviceId: string;
     kind: ReportKind;
+    cycleMinutes: number | null;
     createdAt: string;
   };
   /** True when the report source is enabled and was refreshed immediately. */

@@ -1,5 +1,6 @@
 /**
  * HerculesSource — STUB for the vendor (CP Hercules) integration.
+ * Note: not viable via the resident app; requires a vendor/NYU partnership.
  *
  * The vendor's live status API has not been discovered yet. This file isolates
  * everything that will need to change:

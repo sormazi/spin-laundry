@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_COLLECT_GRACE_SEC,
   DEFAULT_FINISHING_THRESHOLD_SEC,
   DEFAULT_REPORT_OVERRIDE_SEC,
   DEFAULT_STALE_AFTER_SEC,
@@ -50,6 +51,7 @@ describe('defaults', () => {
     expect(DEFAULT_STALE_AFTER_SEC).toBe(600);
     expect(DEFAULT_REPORT_OVERRIDE_SEC).toBe(600);
     expect(DEFAULT_FINISHING_THRESHOLD_SEC).toBe(300);
+    expect(DEFAULT_COLLECT_GRACE_SEC).toBe(600);
   });
 });
 
@@ -59,6 +61,8 @@ describe('no data and basic states', () => {
       machineId: MACHINE,
       state: 'unknown',
       estimatedEndAt: null,
+      autoFreeAt: null,
+      basis: 'none',
       source: null,
       lastUpdated: null,
       confidence: null,
@@ -172,6 +176,8 @@ describe('staleness', () => {
       machineId: MACHINE,
       state: 'unknown',
       estimatedEndAt: null,
+      autoFreeAt: null,
+      basis: 'none',
       source: 'simulated',
       lastUpdated: iso(-601_000),
       confidence: 0.8,
@@ -289,7 +295,7 @@ describe('report overrides', () => {
     expect(status.source).toBe('simulated');
   });
 
-  it('a started report overrides automated sources until its estimated end, even past 10 minutes', () => {
+  it('a started report overrides automated sources through its timer and grace period', () => {
     const started = obs({
       state: 'in_use',
       observedAt: iso(-20 * MIN),
@@ -306,19 +312,24 @@ describe('report overrides', () => {
     const during = resolve([started, automatedFree]);
     expect(during.state).toBe('in_use');
     expect(during.source).toBe('report');
+    expect(during.basis).toBe('timer');
     expect(during.estimatedEndAt).toBe(iso(15 * MIN));
 
-    // At the exact estimated end the started report expires and automation wins.
+    // At the exact estimated end the machine awaits pickup instead of freeing.
     const atEnd = resolve([started, obs({ state: 'free', observedAt: iso(15 * MIN) })], {
       now: iso(15 * MIN),
     });
-    expect(atEnd.state).toBe('free');
-    expect(atEnd.source).toBe('simulated');
+    expect(atEnd.state).toBe('done_awaiting_pickup');
+    expect(atEnd.source).toBe('report');
+    expect(atEnd.basis).toBe('timer');
 
-    const afterEnd = resolve([started, obs({ state: 'free', observedAt: iso(15 * MIN) })], {
-      now: iso(15 * MIN + 1000),
+    // After the grace period the timer frees the machine automatically.
+    const afterGrace = resolve([started, obs({ state: 'free', observedAt: iso(15 * MIN) })], {
+      now: iso(15 * MIN + DEFAULT_COLLECT_GRACE_SEC * 1000 + 1000),
     });
-    expect(afterEnd.state).toBe('free');
+    expect(afterGrace.state).toBe('free');
+    expect(afterGrace.source).toBe('report');
+    expect(afterGrace.basis).toBe('timer');
   });
 
   it('a started report becomes finishing near its estimated end', () => {
@@ -406,6 +417,121 @@ describe('report overrides', () => {
   });
 });
 
+describe('done_awaiting_pickup and timer lifecycle', () => {
+  const started = (endOffsetMs: number, observedOffsetMs = -40 * MIN) =>
+    obs({
+      state: 'in_use',
+      observedAt: iso(observedOffsetMs),
+      estimatedEndAt: iso(endOffsetMs),
+      source: 'report',
+      confidence: 0.9,
+    });
+
+  it('moves through in_use -> finishing -> done_awaiting_pickup at the timer end', () => {
+    const run = started(20 * MIN);
+    expect(resolve([run]).state).toBe('in_use');
+    expect(resolve([run]).basis).toBe('timer');
+
+    const finishing = resolveStatus(MACHINE, [run], { now: iso(17 * MIN) });
+    expect(finishing.state).toBe('finishing');
+    expect(finishing.estimatedEndAt).toBe(iso(20 * MIN));
+
+    const done = resolveStatus(MACHINE, [run], { now: iso(20 * MIN) });
+    expect(done).toMatchObject({
+      state: 'done_awaiting_pickup',
+      estimatedEndAt: iso(20 * MIN),
+      autoFreeAt: iso(30 * MIN),
+      basis: 'timer',
+      source: 'report',
+    });
+  });
+
+  it('automatically becomes free after the default 10-minute grace period', () => {
+    const run = started(-15 * MIN);
+    const beforeGraceEnd = resolveStatus(MACHINE, [run], {
+      now: iso(-15 * MIN + 10 * MIN - 1),
+    });
+    expect(beforeGraceEnd.state).toBe('done_awaiting_pickup');
+    expect(beforeGraceEnd.autoFreeAt).toBe(iso(-5 * MIN));
+
+    const atGraceEnd = resolveStatus(MACHINE, [run], { now: iso(-5 * MIN) });
+    expect(atGraceEnd).toMatchObject({
+      state: 'free',
+      estimatedEndAt: null,
+      autoFreeAt: null,
+      basis: 'timer',
+      source: 'report',
+      lastUpdated: iso(-5 * MIN),
+    });
+  });
+
+  it('honours a custom collectGraceSec', () => {
+    const run = started(-30_000);
+    expect(resolve([run], { collectGraceSec: 60 }).state).toBe('done_awaiting_pickup');
+    expect(
+      resolveStatus(MACHINE, [run], { now: iso(-30_000 + 59_000), collectGraceSec: 60 })
+        .state,
+    ).toBe('done_awaiting_pickup');
+    expect(
+      resolveStatus(MACHINE, [run], { now: iso(-30_000 + 60_000), collectGraceSec: 60 })
+        .state,
+    ).toBe('free');
+  });
+
+  it('jumps straight to free when the grace period is zero', () => {
+    const run = started(0);
+    const status = resolve([run], { collectGraceSec: 0 });
+    expect(status.state).toBe('free');
+    expect(status.basis).toBe('timer');
+  });
+
+  it('collected shortcut clears done_awaiting_pickup immediately', () => {
+    const run = started(-5 * MIN, -65 * MIN);
+    expect(resolve([run]).state).toBe('done_awaiting_pickup');
+
+    const collected = obs({
+      state: 'free',
+      observedAt: iso(-1 * MIN),
+      source: 'report',
+      confidence: 1,
+    });
+    const status = resolve([run, collected]);
+    expect(status).toMatchObject({
+      state: 'free',
+      estimatedEndAt: null,
+      autoFreeAt: null,
+      source: 'report',
+      lastUpdated: iso(-1 * MIN),
+      basis: 'report',
+    });
+  });
+
+  it("an It's free (fixed) correction also clears done_awaiting_pickup immediately", () => {
+    const run = started(-1 * MIN, -61 * MIN);
+    const fixed = obs({
+      state: 'free',
+      observedAt: iso(-10_000),
+      source: 'report',
+      confidence: 1,
+    });
+    expect(resolve([run, fixed]).state).toBe('free');
+  });
+
+  it('marks report-sourced corrections and no-data states with the right basis', () => {
+    const broken = resolve([
+      obs({ state: 'broken', observedAt: iso(-30_000), source: 'report', confidence: 1 }),
+    ]);
+    expect(broken.basis).toBe('report');
+    expect(broken.state).toBe('broken');
+
+    const unknown = resolve([
+      obs({ state: 'free', observedAt: iso(-20 * MIN), source: 'simulated' }),
+    ]);
+    expect(unknown.basis).toBe('none');
+    expect(unknown.state).toBe('unknown');
+  });
+});
+
 describe('resolveAll', () => {
   it('groups observations by machine and fills unknown for missing machines', () => {
     const observations: MachineObservation[] = [
@@ -420,6 +546,8 @@ describe('resolveAll', () => {
       machineId: 'm3',
       state: 'unknown',
       estimatedEndAt: null,
+      autoFreeAt: null,
+      basis: 'none',
       source: null,
       lastUpdated: null,
       confidence: null,

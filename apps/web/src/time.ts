@@ -4,21 +4,29 @@
 
 import type { MachineType, RoomStatusResponse } from '@spin/shared';
 
-/** "updated just now", "updated 40s ago", "updated 6m ago", "updated 2h ago". */
-export function formatUpdatedAgo(iso: string | null, nowMs: number): string {
+/** "just now", "40s ago", "6m ago", "2h ago", "3d ago". */
+export function formatAgeShort(iso: string | null, nowMs: number): string {
   if (!iso) return 'no update yet';
   const updatedMs = Date.parse(iso);
   if (!Number.isFinite(updatedMs)) return 'no update yet';
   const ageMs = Math.max(0, nowMs - updatedMs);
   const ageSec = Math.floor(ageMs / 1000);
-  if (ageSec < 5) return 'updated just now';
-  if (ageSec < 60) return `updated ${ageSec}s ago`;
+  if (ageSec < 5) return 'just now';
+  if (ageSec < 60) return `${ageSec}s ago`;
   const ageMin = Math.floor(ageSec / 60);
-  if (ageMin < 60) return `updated ${ageMin}m ago`;
+  if (ageMin < 60) return `${ageMin}m ago`;
   const ageHr = Math.floor(ageMin / 60);
-  if (ageHr < 24) return `updated ${ageHr}h ago`;
+  if (ageHr < 24) return `${ageHr}h ago`;
   const ageDays = Math.floor(ageHr / 24);
-  return `updated ${ageDays}d ago`;
+  return `${ageDays}d ago`;
+}
+
+/** "updated just now", "updated 40s ago", "updated 6m ago", "updated 2h ago". */
+export function formatUpdatedAgo(iso: string | null, nowMs: number): string {
+  if (!iso) return 'no update yet';
+  const age = formatAgeShort(iso, nowMs);
+  if (age === 'no update yet') return age;
+  return `updated ${age}`;
 }
 
 /** mm:ss (or h m) countdown, rounding remaining fractions up so 0:00 means done. */
@@ -61,7 +69,11 @@ function nextFreeMinutes(status: RoomStatusResponse, type: MachineType, nowMs: n
   let best: number | null = null;
   for (const machine of status.machines) {
     if (machine.type !== type || machine.state === 'free' || machine.state === 'broken') continue;
-    const minutes = minutesUntil(machine.estimatedEndAt, nowMs);
+    const target =
+      machine.state === 'done_awaiting_pickup'
+        ? machine.autoFreeAt ?? machine.estimatedEndAt
+        : machine.estimatedEndAt;
+    const minutes = minutesUntil(target, nowMs);
     if (minutes !== null && (best === null || minutes < best)) best = minutes;
   }
   return best;

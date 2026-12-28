@@ -9,10 +9,10 @@ import {
 } from './env.js';
 
 describe('parseStatusSources', () => {
-  it('defaults to simulated,report', () => {
+  it('defaults to report (production self-reporting)', () => {
     expect(parseStatusSources(undefined)).toEqual([...DEFAULT_STATUS_SOURCES]);
-    expect(parseStatusSources('')).toEqual(['simulated', 'report']);
-    expect(parseEnv({}).statusSources).toEqual(['simulated', 'report']);
+    expect(parseStatusSources('')).toEqual(['report']);
+    expect(parseEnv({}).statusSources).toEqual(['report']);
   });
 
   it('parses a comma-separated list, trims, lowercases, and dedupes', () => {
@@ -41,11 +41,13 @@ describe('parseEnv', () => {
     expect(env.port).toBe(3000);
     expect(env.host).toBe('0.0.0.0');
     expect(env.databasePath).toMatch(/apps\/server\/data\/spin\.sqlite$/);
-    expect(env.statusSources).toEqual(['simulated', 'report']);
+    expect(env.statusSources).toEqual(['report']);
     expect(env.pollIntervalSec).toBe(90);
     expect(env.staleAfterSec).toBe(600);
     expect(env.reportOverrideSec).toBe(600);
     expect(env.finishingThresholdSec).toBe(300);
+    expect(env.collectGraceSec).toBe(600);
+    expect(env.collectNudgeMin).toBe(10);
     expect(env.hercules).toEqual({
       baseUrl: undefined,
       authToken: undefined,
@@ -70,6 +72,8 @@ describe('parseEnv', () => {
       STALE_AFTER_SEC: '120',
       REPORT_OVERRIDE_SEC: '45',
       FINISHING_THRESHOLD_SEC: '60',
+      COLLECT_GRACE_SEC: '120',
+      COLLECT_NUDGE_MIN: '5',
       HERCULES_BASE_URL: 'https://vendor.example',
       HERCULES_AUTH_TOKEN: 'token-123',
       HERCULES_LOCATION_IDS: 'loc-1, loc-2 ,',
@@ -88,6 +92,8 @@ describe('parseEnv', () => {
     expect(env.staleAfterSec).toBe(120);
     expect(env.reportOverrideSec).toBe(45);
     expect(env.finishingThresholdSec).toBe(60);
+    expect(env.collectGraceSec).toBe(120);
+    expect(env.collectNudgeMin).toBe(5);
     expect(env.hercules).toEqual({
       baseUrl: 'https://vendor.example',
       authToken: 'token-123',

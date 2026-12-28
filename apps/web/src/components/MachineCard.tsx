@@ -1,13 +1,19 @@
 /**
- * Tappable machine card for the room grid. Shows label, state as text + color
- * + symbol, a live countdown for in-use/finishing machines, and a small
- * "updated Ns ago" plus source indicator. States: free = green, finishing =
- * amber, in_use = red, broken = grey with strikethrough, unknown = dashed.
+ * Tappable machine card for the room grid. Shows label, state as text + shape
+ * + border, a live countdown for in-use/finishing/awaiting-pickup machines, a
+ * "how we know" trust badge (timer / reported Nm ago / no recent data), and
+ * an "updated Ns ago" line. Never color alone.
  */
 import type { CSSProperties } from 'react';
-import type { MachineStatusView } from '@spin/shared';
-import { STATE_LABELS, STATE_SYMBOLS, sourceLabel } from '../labels';
-import { formatTimeLeft, formatUpdatedAgo } from '../time';
+import type { MachineStatusView, StatusBasis } from '@spin/shared';
+import {
+  BASIS_LABELS,
+  BASIS_SYMBOLS,
+  STATE_LABELS,
+  STATE_SYMBOLS,
+  sourceLabel,
+} from '../labels';
+import { formatAgeShort, formatCountdown, formatTimeLeft, formatUpdatedAgo } from '../time';
 
 interface MachineCardProps {
   machine: MachineStatusView;
@@ -17,6 +23,14 @@ interface MachineCardProps {
 }
 
 function detailText(machine: MachineStatusView, nowMs: number): string {
+  if (machine.state === 'done_awaiting_pickup') {
+    const autoFreeMs = machine.autoFreeAt ? Date.parse(machine.autoFreeAt) : Number.NaN;
+    if (Number.isFinite(autoFreeMs)) {
+      return `free in ${formatCountdown(Math.max(0, autoFreeMs - nowMs))}`;
+    }
+    return 'Done — pick up';
+  }
+
   const remainingMs =
     machine.state === 'in_use' || machine.state === 'finishing'
       ? machine.estimatedEndAt
@@ -42,12 +56,33 @@ function detailText(machine: MachineStatusView, nowMs: number): string {
   }
 }
 
+interface BasisInfo {
+  key: StatusBasis;
+  symbol: string;
+  text: string;
+}
+
+function basisInfo(machine: MachineStatusView, nowMs: number): BasisInfo {
+  if (machine.state === 'unknown' || machine.basis === 'none' || !machine.lastUpdated) {
+    return { key: 'none', symbol: BASIS_SYMBOLS.none, text: BASIS_LABELS.none };
+  }
+  if (machine.basis === 'timer') {
+    return { key: 'timer', symbol: BASIS_SYMBOLS.timer, text: BASIS_LABELS.timer };
+  }
+  return {
+    key: 'report',
+    symbol: BASIS_SYMBOLS.report,
+    text: `reported ${formatAgeShort(machine.lastUpdated, nowMs)}`,
+  };
+}
+
 export function MachineCard({ machine, nowMs, onSelect, style }: MachineCardProps) {
   const detail = detailText(machine, nowMs);
   const ageText = formatUpdatedAgo(machine.lastUpdated, nowMs);
   const source = sourceLabel(machine.source);
   const stateLabel = STATE_LABELS[machine.state];
-  const ariaLabel = `${machine.label}, ${machine.type}, ${stateLabel}. ${detail}. ${ageText}. Source ${source}. Open details.`;
+  const basis = basisInfo(machine, nowMs);
+  const ariaLabel = `${machine.label}, ${machine.type}, ${stateLabel}. ${detail}. How we know: ${basis.text}. ${ageText}. Source ${source}. Open details.`;
 
   return (
     <button
@@ -66,6 +101,12 @@ export function MachineCard({ machine, nowMs, onSelect, style }: MachineCardProp
       </span>
       <span className="machine-state">{stateLabel}</span>
       <span className="machine-detail">{detail}</span>
+      <span className={`machine-basis basis-${basis.key}`} data-basis={basis.key}>
+        <span className="machine-basis-icon" aria-hidden="true">
+          {basis.symbol}
+        </span>
+        <span className="machine-basis-text">{basis.text}</span>
+      </span>
       <span className="machine-meta">
         <span className="machine-updated">{ageText}</span>
         <span className="machine-source" title={`Source: ${machine.source ?? 'none'}`}>

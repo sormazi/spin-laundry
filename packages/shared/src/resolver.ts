@@ -6,9 +6,13 @@
  *
  * Rules, in order:
  *  1. An active student report ("source === 'report'") overrides automated
- *     sources. A "started" report (state in_use + estimatedEndAt) stays active
- *     until its estimated end. Every other report stays active for
- *     `reportOverrideSec` (default 10 min). Only the newest report counts.
+ *     sources. Only the newest report counts. A timed "started" report
+ *     (state in_use + estimatedEndAt) drives the whole timer lifecycle:
+ *       in_use -> finishing (under finishingThresholdSec) ->
+ *       done_awaiting_pickup (when the estimated end arrives) ->
+ *       free (after gracePeriodSec, default 10 min).
+ *     Every other report stays active for `reportOverrideSec` (default 10 min);
+ *     its newest report is superseded immediately by "collected"/"free".
  *  2. Otherwise the freshest observation (largest observedAt) wins. If two
  *     observations share the exact same observedAt, the higher confidence
  *     wins, then the lexicographically smaller source name for determinism.
@@ -18,14 +22,22 @@
  *     `finishingThresholdSec` away is reported as finishing. Overdue in_use
  *     time also counts as finishing; the source is responsible for publishing
  *     a free state.
+ *  5. Every ResolvedStatus carries `basis`: "timer" (countdown-driven),
+ *     "report" (student report / observed value), or "none" (no recent data).
  */
 
-import type { MachineObservation, MachineState, ResolvedStatus } from './types.js';
+import type {
+  MachineObservation,
+  MachineState,
+  ResolvedStatus,
+  StatusBasis,
+} from './types.js';
 import { MACHINE_STATES } from './types.js';
 
 export const DEFAULT_STALE_AFTER_SEC = 600;
 export const DEFAULT_REPORT_OVERRIDE_SEC = 600;
 export const DEFAULT_FINISHING_THRESHOLD_SEC = 300;
+export const DEFAULT_COLLECT_GRACE_SEC = 600;
 export const REPORT_SOURCE = 'report';
 
 export interface ResolverOptions {
@@ -34,6 +46,8 @@ export interface ResolverOptions {
   staleAfterSec?: number;
   reportOverrideSec?: number;
   finishingThresholdSec?: number;
+  /** How long done_awaiting_pickup lasts before automatically becoming free. */
+  collectGraceSec?: number;
 }
 
 interface ParsedObservation {
@@ -144,24 +158,13 @@ function freshestAutomated(candidates: ParsedObservation[]): ParsedObservation |
   return best;
 }
 
-function isReportActive(
-  report: ParsedObservation,
-  nowMs: number,
-  reportOverrideMs: number,
-): boolean {
-  const { observation } = report;
-  if (observation.state === 'in_use' && report.estimatedEndAtMs !== null) {
-    // "I just started this" lasts until the estimated cycle end.
-    return report.estimatedEndAtMs > nowMs;
-  }
-  return nowMs - report.observedAtMs <= reportOverrideMs;
-}
-
 function unknownStatus(machineId: string, chosen?: ParsedObservation): ResolvedStatus {
   return {
     machineId,
     state: 'unknown',
     estimatedEndAt: null,
+    autoFreeAt: null,
+    basis: 'none',
     source: chosen?.observation.source ?? null,
     lastUpdated: chosen?.observation.observedAt ?? null,
     confidence: chosen?.confidence ?? null,
@@ -174,6 +177,7 @@ function finalize(
   chosen: ParsedObservation,
   nowMs: number,
   finishingThresholdMs: number,
+  basis: StatusBasis,
 ): ResolvedStatus {
   const { observation } = chosen;
   let state: MachineState = observation.state;
@@ -185,16 +189,72 @@ function finalize(
       state = 'finishing';
     }
     estimatedEndAt = new Date(chosen.estimatedEndAtMs).toISOString();
+  } else if (state === 'done_awaiting_pickup' && chosen.estimatedEndAtMs !== null) {
+    estimatedEndAt = new Date(chosen.estimatedEndAtMs).toISOString();
   }
 
   return {
     machineId,
     state,
     estimatedEndAt,
+    autoFreeAt: null,
+    basis,
     source: observation.source,
     lastUpdated: observation.observedAt,
     confidence: chosen.confidence,
   };
+}
+
+/**
+ * Resolve the newest report's contribution. Returns null when the report is
+ * no longer active and automated data (if any) should take over.
+ */
+function resolveReport(
+  report: ParsedObservation,
+  nowMs: number,
+  reportOverrideMs: number,
+  finishingThresholdMs: number,
+  collectGraceMs: number,
+): ResolvedStatus | null {
+  const { observation } = report;
+  const machineId = observation.machineId;
+
+  // Timed "started" report: drives in_use -> finishing -> done_awaiting_pickup -> free.
+  if (observation.state === 'in_use' && report.estimatedEndAtMs !== null) {
+    const endMs = report.estimatedEndAtMs;
+    if (nowMs < endMs) {
+      return finalize(machineId, report, nowMs, finishingThresholdMs, 'timer');
+    }
+    const graceEndMs = endMs + collectGraceMs;
+    if (nowMs < graceEndMs) {
+      return {
+        machineId,
+        state: 'done_awaiting_pickup',
+        estimatedEndAt: new Date(endMs).toISOString(),
+        autoFreeAt: new Date(graceEndMs).toISOString(),
+        basis: 'timer',
+        source: observation.source,
+        lastUpdated: observation.observedAt,
+        confidence: report.confidence,
+      };
+    }
+    return {
+      machineId,
+      state: 'free',
+      estimatedEndAt: null,
+      autoFreeAt: null,
+      basis: 'timer',
+      source: observation.source,
+      lastUpdated: new Date(graceEndMs).toISOString(),
+      confidence: report.confidence,
+    };
+  }
+
+  // Every other report stays active for the configured override window.
+  if (nowMs - report.observedAtMs <= reportOverrideMs) {
+    return finalize(machineId, report, nowMs, finishingThresholdMs, 'report');
+  }
+  return null;
 }
 
 /** Resolve one machine's status from all observations available for it. */
@@ -209,6 +269,7 @@ export function resolveStatus(
     (options.reportOverrideSec ?? DEFAULT_REPORT_OVERRIDE_SEC) * 1000;
   const finishingThresholdMs =
     (options.finishingThresholdSec ?? DEFAULT_FINISHING_THRESHOLD_SEC) * 1000;
+  const collectGraceMs = (options.collectGraceSec ?? DEFAULT_COLLECT_GRACE_SEC) * 1000;
 
   const parsed: ParsedObservation[] = [];
   for (const observation of observations) {
@@ -221,8 +282,15 @@ export function resolveStatus(
 
   const reports = parsed.filter((p) => p.observation.source === REPORT_SOURCE);
   const latestReport = newestReport(reports);
-  if (latestReport && isReportActive(latestReport, nowMs, reportOverrideMs)) {
-    return finalize(machineId, latestReport, nowMs, finishingThresholdMs);
+  if (latestReport) {
+    const reportStatus = resolveReport(
+      latestReport,
+      nowMs,
+      reportOverrideMs,
+      finishingThresholdMs,
+      collectGraceMs,
+    );
+    if (reportStatus) return reportStatus;
   }
 
   const automated = parsed.filter((p) => p.observation.source !== REPORT_SOURCE);
@@ -233,7 +301,11 @@ export function resolveStatus(
     return unknownStatus(machineId, freshest);
   }
 
-  return finalize(machineId, freshest, nowMs, finishingThresholdMs);
+  const automatedBasis: StatusBasis =
+    freshest.observation.state === 'in_use' || freshest.observation.state === 'finishing'
+      ? 'timer'
+      : 'report';
+  return finalize(machineId, freshest, nowMs, finishingThresholdMs, automatedBasis);
 }
 
 /**

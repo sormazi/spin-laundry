@@ -16,6 +16,7 @@ interface ReportRow {
   machine_id: string;
   kind: ReportKind;
   created_at: string;
+  report_cycle_minutes: number | null;
   cycle_minutes: number;
 }
 
@@ -31,13 +32,15 @@ function kindToObservation(row: ReportRow): MachineObservation {
   let estimatedEndAt: string | undefined;
 
   switch (row.kind) {
-    case 'started':
+    case 'started': {
       state = 'in_use';
       confidence = 0.9;
-      if (Number.isFinite(createdAtMs) && row.cycle_minutes > 0) {
-        estimatedEndAt = new Date(createdAtMs + row.cycle_minutes * 60_000).toISOString();
+      const cycleMinutes = row.report_cycle_minutes ?? row.cycle_minutes;
+      if (Number.isFinite(createdAtMs) && cycleMinutes > 0) {
+        estimatedEndAt = new Date(createdAtMs + cycleMinutes * 60_000).toISOString();
       }
       break;
+    }
     case 'wrong':
       state = 'unknown';
       confidence = 1;
@@ -47,6 +50,7 @@ function kindToObservation(row: ReportRow): MachineObservation {
       confidence = 1;
       break;
     case 'fixed':
+    case 'collected':
       state = 'free';
       confidence = 1;
       break;
@@ -78,7 +82,8 @@ export class ReportSource implements StatusSource {
     const cutoff = new Date(this.now().getTime() - this.lookbackMs).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT r.id, r.machine_id, r.kind, r.created_at, m.cycle_minutes
+        `SELECT r.id, r.machine_id, r.kind, r.created_at,
+                r.cycle_minutes AS report_cycle_minutes, m.cycle_minutes
          FROM reports r
          JOIN machines m ON m.id = r.machine_id
          WHERE r.created_at >= ?

@@ -6,6 +6,7 @@
 
 import type {
   BuildingsResponse,
+  MachineLookupResponse,
   PublicConfigResponse,
   PushSubscribeResponse,
   ReportKind,
@@ -109,11 +110,19 @@ export function fetchConfig(): Promise<PublicConfigResponse> {
   return request<PublicConfigResponse>('/api/config');
 }
 
-export function sendReport(machineId: string, kind: ReportKind): Promise<ReportResponse> {
+export function sendReport(
+  machineId: string,
+  kind: ReportKind,
+  cycleMinutes?: number,
+): Promise<ReportResponse> {
   return request<ReportResponse>(`/api/machines/${encodeURIComponent(machineId)}/reports`, {
     method: 'POST',
-    body: { kind },
+    body: cycleMinutes === undefined ? { kind } : { kind, cycleMinutes },
   });
+}
+
+export function fetchMachineLookup(machineId: string): Promise<MachineLookupResponse> {
+  return request<MachineLookupResponse>(`/api/machines/${encodeURIComponent(machineId)}`);
 }
 
 export type CreateWatchInput =
