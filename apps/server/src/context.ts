@@ -71,6 +71,7 @@ export function createAppContext(
     staleAfterSec: env.staleAfterSec,
     reportOverrideSec: env.reportOverrideSec,
     finishingThresholdSec: env.finishingThresholdSec,
+    collectGraceSec: env.collectGraceSec,
     enabledSources,
   });
 
@@ -115,6 +116,7 @@ export function createAppContext(
     push,
     now,
     statusOptions: getStatusOptions,
+    collectNudgeMin: env.collectNudgeMin,
     logger,
   });
 

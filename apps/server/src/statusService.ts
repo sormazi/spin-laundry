@@ -9,6 +9,7 @@ import {
   type BuildingSummary,
   type BuildingsResponse,
   type HerculesMachineRef,
+  type MachineLookupResponse,
   type MachineObservation,
   type MachineRow,
   type MachineStatusView,
@@ -25,6 +26,7 @@ export interface StatusOptions {
   staleAfterSec: number;
   reportOverrideSec: number;
   finishingThresholdSec: number;
+  collectGraceSec: number;
   enabledSources: readonly string[];
 }
 
@@ -139,7 +141,15 @@ export function listBuildings(db: Db): BuildingsResponse {
 }
 
 function emptyTypeCounts(): TypeCounts {
-  return { free: 0, total: 0, inUse: 0, finishing: 0, broken: 0, unknown: 0 };
+  return {
+    free: 0,
+    total: 0,
+    inUse: 0,
+    finishing: 0,
+    doneAwaitingPickup: 0,
+    broken: 0,
+    unknown: 0,
+  };
 }
 
 export function getRoomInfo(db: Db, roomId: string): RoomDbRow | null {
@@ -162,6 +172,24 @@ export function getMachineRoomId(db: Db, machineId: string): string | null {
 
 export function machineExists(db: Db, machineId: string): boolean {
   return Boolean(db.prepare('SELECT 1 AS ok FROM machines WHERE id = ?').get(machineId));
+}
+
+export function getMachineLookup(db: Db, machineId: string): MachineLookupResponse | null {
+  const row = db
+    .prepare(
+      'SELECT id, room_id, type, label, cycle_minutes FROM machines WHERE id = ?',
+    )
+    .get(machineId) as
+    | { id: string; room_id: string; type: MachineType; label: string; cycle_minutes: number }
+    | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    roomId: row.room_id,
+    type: row.type,
+    label: row.label,
+    cycleMinutes: row.cycle_minutes,
+  };
 }
 
 export function roomExists(db: Db, roomId: string): boolean {
@@ -238,6 +266,7 @@ export function getRoomStatus(
     staleAfterSec: options.staleAfterSec,
     reportOverrideSec: options.reportOverrideSec,
     finishingThresholdSec: options.finishingThresholdSec,
+    collectGraceSec: options.collectGraceSec,
   });
 
   const counts: Record<MachineType, TypeCounts> = {
@@ -250,6 +279,8 @@ export function getRoomStatus(
       machineId: machine.id,
       state: 'unknown',
       estimatedEndAt: null,
+      autoFreeAt: null,
+      basis: 'none',
       source: null,
       lastUpdated: null,
       confidence: null,
@@ -265,6 +296,9 @@ export function getRoomStatus(
         break;
       case 'finishing':
         typeCounts.finishing += 1;
+        break;
+      case 'done_awaiting_pickup':
+        typeCounts.doneAwaitingPickup += 1;
         break;
       case 'broken':
         typeCounts.broken += 1;
@@ -282,6 +316,8 @@ export function getRoomStatus(
       positionY: machine.positionY,
       state: status.state,
       estimatedEndAt: status.estimatedEndAt,
+      autoFreeAt: status.autoFreeAt,
+      basis: status.basis,
       source: status.source,
       lastUpdated: status.lastUpdated,
       confidence: status.confidence,

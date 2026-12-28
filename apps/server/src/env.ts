@@ -10,11 +10,13 @@ import { DEFAULT_DB_PATH } from './paths.js';
 export const SOURCE_NAMES = ['simulated', 'hercules', 'report'] as const;
 export type SourceName = (typeof SOURCE_NAMES)[number];
 
-export const DEFAULT_STATUS_SOURCES: readonly SourceName[] = ['simulated', 'report'];
+export const DEFAULT_STATUS_SOURCES: readonly SourceName[] = ['report'];
 export const DEFAULT_POLL_INTERVAL_SEC = 90;
 export const DEFAULT_STALE_AFTER_SEC = 600;
 export const DEFAULT_REPORT_OVERRIDE_SEC = 600;
 export const DEFAULT_FINISHING_THRESHOLD_SEC = 300;
+export const DEFAULT_COLLECT_GRACE_SEC = 600;
+export const DEFAULT_COLLECT_NUDGE_MIN = 10;
 export const CLIENT_STATUS_POLL_SEC = 20;
 
 export interface Env {
@@ -26,6 +28,8 @@ export interface Env {
   staleAfterSec: number;
   reportOverrideSec: number;
   finishingThresholdSec: number;
+  collectGraceSec: number;
+  collectNudgeMin: number;
   hercules: {
     baseUrl?: string;
     authToken?: string;
@@ -106,6 +110,18 @@ const rawEnvSchema = z.object({
     .min(0)
     .max(3600)
     .default(DEFAULT_FINISHING_THRESHOLD_SEC),
+  COLLECT_GRACE_SEC: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(86_400)
+    .default(DEFAULT_COLLECT_GRACE_SEC),
+  COLLECT_NUDGE_MIN: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(1440)
+    .default(DEFAULT_COLLECT_NUDGE_MIN),
   HERCULES_BASE_URL: z.string().url('must be a valid URL').optional(),
   HERCULES_AUTH_TOKEN: z.string().min(1).optional(),
   HERCULES_LOCATION_IDS: z.string().optional(),
@@ -151,6 +167,8 @@ export function parseEnv(source: RawEnv = process.env): Env {
     staleAfterSec: raw.STALE_AFTER_SEC,
     reportOverrideSec: raw.REPORT_OVERRIDE_SEC,
     finishingThresholdSec: raw.FINISHING_THRESHOLD_SEC,
+    collectGraceSec: raw.COLLECT_GRACE_SEC,
+    collectNudgeMin: raw.COLLECT_NUDGE_MIN,
     hercules: {
       baseUrl: raw.HERCULES_BASE_URL,
       authToken: raw.HERCULES_AUTH_TOKEN,

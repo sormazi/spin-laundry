@@ -64,11 +64,10 @@ describe('health, buildings, and room status', () => {
     expect(beforeBody).toMatchObject({
       ok: true,
       db: 'ok',
-      enabledSources: ['simulated', 'report'],
+      enabledSources: ['report'],
       lastPollAt: null,
     });
     expect(beforeBody.sources.map((s: SourceHealth) => [s.name, s.lastResult])).toEqual([
-      ['simulated', 'never'],
       ['report', 'never'],
     ]);
 
@@ -76,8 +75,22 @@ describe('health, buildings, and room status', () => {
     const after = await app.inject({ method: 'GET', url: '/api/health' });
     const body = after.json();
     expect(body.lastPollAt).not.toBeNull();
-    const simulated = body.sources.find((s: SourceHealth) => s.name === 'simulated');
     const report = body.sources.find((s: SourceHealth) => s.name === 'report');
+    expect(report).toMatchObject({
+      enabled: true,
+      lastResult: 'ok',
+      observationCount: 0,
+      consecutiveFailures: 0,
+      lastError: null,
+    });
+  });
+
+  it('keeps simulated available as an explicit local demo source', async () => {
+    const app = await makeApp({ STATUS_SOURCES: 'simulated,report' });
+    await app.spin.poller.pollDue();
+    const health = (await app.inject({ method: 'GET', url: '/api/health' })).json();
+    expect(health.enabledSources).toEqual(['simulated', 'report']);
+    const simulated = health.sources.find((s: SourceHealth) => s.name === 'simulated');
     expect(simulated).toMatchObject({
       enabled: true,
       lastResult: 'ok',
@@ -85,8 +98,6 @@ describe('health, buildings, and room status', () => {
       consecutiveFailures: 0,
       lastError: null,
     });
-    expect(report.lastResult).toBe('ok');
-    expect(report.observationCount).toBe(0);
   });
 
   it('returns seeded buildings with their rooms and machine counts', async () => {
@@ -114,7 +125,7 @@ describe('health, buildings, and room status', () => {
   });
 
   it('returns resolved machines and per-type counts after polling simulated data', async () => {
-    const app = await makeApp();
+    const app = await makeApp({ STATUS_SOURCES: 'simulated,report' });
     await app.spin.poller.pollDue();
     const status = await getRoom(app);
     expect(status.room).toEqual({
@@ -130,6 +141,7 @@ describe('health, buildings, and room status', () => {
       expect(machine.source).toBe('simulated');
       expect(machine.state).not.toBe('unknown');
       expect(machine.lastUpdated).not.toBeNull();
+      expect(machine.basis).not.toBe('none');
       if (machine.state === 'in_use' || machine.state === 'finishing') {
         expect(machine.estimatedEndAt).not.toBeNull();
       }
@@ -139,7 +151,14 @@ describe('health, buildings, and room status', () => {
     for (const type of ['washer', 'dryer'] as const) {
       const counts = status.counts[type];
       expect(counts.total).toBe(6);
-      expect(counts.free + counts.inUse + counts.finishing + counts.broken + counts.unknown).toBe(6);
+      expect(
+        counts.free +
+          counts.inUse +
+          counts.finishing +
+          counts.doneAwaitingPickup +
+          counts.broken +
+          counts.unknown,
+      ).toBe(6);
     }
     // Washers are ordered before dryers and by grid position within each type.
     expect(status.machines.slice(0, 6).every((m) => m.type === 'washer')).toBe(true);
@@ -284,11 +303,83 @@ describe('student reports', () => {
     expect(targetFinishing.source).toBe('report');
     expect(targetFinishing.estimatedEndAt).toBe('2025-03-12T19:00:00.000Z');
 
-    // Past the estimated end, fresh automation wins again.
+    // At the estimated end the machine awaits pickup (timer still owns it).
     current = new Date('2025-03-12T19:01:00.000Z');
+    const awaiting = await getRoom(app);
+    const targetAwaiting = awaiting.machines.find((m) => m.id === MACHINE)!;
+    expect(targetAwaiting).toMatchObject({
+      state: 'done_awaiting_pickup',
+      source: 'report',
+      basis: 'timer',
+      autoFreeAt: '2025-03-12T19:10:00.000Z',
+    });
+
+    // After the 10-minute grace period the timer frees the machine automatically.
+    current = new Date('2025-03-12T19:10:01.000Z');
     await app.spin.poller.pollDue();
     const after = await getRoom(app);
-    expect(after.machines.find((m) => m.id === MACHINE)?.source).toBe('simulated');
+    const targetAfter = after.machines.find((m) => m.id === MACHINE)!;
+    expect(targetAfter).toMatchObject({
+      state: 'free',
+      source: 'report',
+      basis: 'timer',
+    });
+  });
+
+  it('honours cycleMinutes on a started report and accepts the collected kind', async () => {
+    let current = new Date('2025-03-12T18:00:00.000Z');
+    const app = await makeApp({ STATUS_SOURCES: 'report' }, { now: () => current });
+    const started = await app.inject({
+      method: 'POST',
+      url: `/api/machines/${MACHINE}/reports`,
+      headers: deviceHeaders(),
+      payload: { kind: 'started', cycleMinutes: 30 },
+    });
+    expect(started.statusCode).toBe(201);
+    expect(started.json().report.cycleMinutes).toBe(30);
+    const during = await getRoom(app);
+    expect(during.machines.find((m) => m.id === MACHINE)).toMatchObject({
+      state: 'in_use',
+      estimatedEndAt: '2025-03-12T18:30:00.000Z',
+      basis: 'timer',
+    });
+
+    current = new Date('2025-03-12T18:31:00.000Z');
+    const awaiting = await getRoom(app);
+    expect(awaiting.machines.find((m) => m.id === MACHINE)).toMatchObject({
+      state: 'done_awaiting_pickup',
+      autoFreeAt: '2025-03-12T18:40:00.000Z',
+    });
+
+    const collected = await app.inject({
+      method: 'POST',
+      url: `/api/machines/${MACHINE}/reports`,
+      headers: deviceHeaders(),
+      payload: { kind: 'collected' },
+    });
+    expect(collected.statusCode).toBe(201);
+    const cleared = await getRoom(app);
+    expect(cleared.machines.find((m) => m.id === MACHINE)).toMatchObject({
+      state: 'free',
+      source: 'report',
+      estimatedEndAt: null,
+    });
+  });
+
+  it('looks up a machine room for deep links', async () => {
+    const app = await makeApp();
+    const response = await app.inject({ method: 'GET', url: `/api/machines/${MACHINE}` });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      id: MACHINE,
+      roomId: ROOM,
+      type: 'washer',
+      label: 'W26',
+      cycleMinutes: 60,
+    });
+    const missing = await app.inject({ method: 'GET', url: '/api/machines/nope' });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({ error: 'machine_not_found' });
   });
 
   it('records reports but does not apply them when the report source is disabled', async () => {

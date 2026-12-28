@@ -31,6 +31,7 @@ import {
 import { createAppContext, type AppContext, type CreateContextOptions } from './context.js';
 import { WEB_DIST_DIR } from './paths.js';
 import {
+  getMachineLookup,
   getRoomStatus,
   listBuildings,
   machineExists,
@@ -58,7 +59,10 @@ export interface BuildAppOptions {
 
 const deviceIdSchema = z.string().uuid();
 const idParamsSchema = z.object({ id: z.string().min(1).max(200) });
-const reportBodySchema = z.strictObject({ kind: z.enum(REPORT_KINDS) });
+const reportBodySchema = z.strictObject({
+  kind: z.enum(REPORT_KINDS),
+  cycleMinutes: z.number().int().min(1).max(240).optional(),
+});
 const watchBodySchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('next_free'),
@@ -232,11 +236,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
     const id = crypto.randomUUID();
     const createdAt = now.toISOString();
+    const cycleMinutes = body.data.cycleMinutes ?? null;
     context.db
       .prepare(
-        'INSERT INTO reports (id, machine_id, device_id, kind, created_at) VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO reports (id, machine_id, device_id, kind, cycle_minutes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, machineId, deviceId, body.data.kind, createdAt);
+      .run(id, machineId, deviceId, body.data.kind, cycleMinutes, createdAt);
 
     // Make the override visible immediately instead of waiting for the next poll.
     let applied = false;
@@ -245,10 +251,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
 
     const response: ReportResponse = {
-      report: { id, machineId, deviceId, kind: body.data.kind, createdAt },
+      report: {
+        id,
+        machineId,
+        deviceId,
+        kind: body.data.kind,
+        cycleMinutes,
+        createdAt,
+      },
       applied,
     };
     return reply.code(201).send(response);
+  });
+
+  app.get('/api/machines/:id', async (request, reply) => {
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return validationError(reply, params.error);
+    const machine = getMachineLookup(context.db, params.data.id);
+    if (!machine) {
+      return reply
+        .code(404)
+        .send(errorBody('machine_not_found', `No machine with id "${params.data.id}".`));
+    }
+    reply.header('Cache-Control', 'no-store');
+    return machine;
   });
 
   app.post('/api/watches', async (request, reply) => {
@@ -281,6 +307,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         machine_type: body.data.machineType,
         machine_id: null,
         kind: 'next_free',
+        due_at: null,
         created_at: createdAt,
         fired_at: null,
       };
@@ -304,6 +331,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         machine_type: null,
         machine_id: body.data.machineId,
         kind: 'cycle_done',
+        due_at: null,
         created_at: createdAt,
         fired_at: null,
       };
