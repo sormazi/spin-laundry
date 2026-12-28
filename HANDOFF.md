@@ -31,6 +31,116 @@ What is in place:
 - Docs: `README.md`, `ARCHITECTURE.md`, this file, `.env.example`, and
   `apps/server/seed/README.md`.
 
+## Self-reporting v1
+
+Shipped on branch `deepai-code/self-report-v1` (PR into `main`). Live status now
+comes entirely from student self-reports with deterministic timers doing most of
+the work, so nobody has to report "free."
+
+### What changed
+
+- **Timer lifecycle + new state.** Added `done_awaiting_pickup` to the shared
+  `MachineState` and resolver. A timed `started` report runs `in_use` →
+  `finishing` (under 5 min) → `done_awaiting_pickup` at the timer end → `free`
+  after `COLLECT_GRACE_SEC` (default 600 s). A `collected` or `fixed` ("It's
+  free") report clears it immediately. Resolver output now carries `basis`
+  (`timer` / `report` / `none`) and `autoFreeAt` for awaiting-pickup states.
+- **Schema (migration `002_self_report_v1.sql`).** Rebuilt `observations`
+  (adds `done_awaiting_pickup`), `reports` (adds `cycle_minutes`, `collected`),
+  and `watches` (adds `collect_nudge`, `due_at`), preserving existing rows.
+- **Near-zero-friction start.** Machine sheet's primary action is now "Start
+  this machine" with cycle presets derived from the machine's `cycle_minutes`
+  (60 min washer → 30/45/60; 54 min dryer → 30/45/54; default the machine's
+  cycle). One tap writes a `started` report with the chosen `cycleMinutes`,
+  starts a personal countdown, and (when push is configured, toggle default
+  on and remembered) creates a personal `cycle_done` watch. Failures to set up
+  the watch don't undo the start report.
+- **Trust/freshness UI.** Every tile shows a text + icon badge: `timer`
+  (running countdown), `reported Nm ago` (correction report), or
+  `no recent data` (`unknown`), alongside the existing state text, shape,
+  border, live countdown and "updated Ns ago" line. `done_awaiting_pickup` has
+  its own label ("Awaiting pickup"), symbol (`◉`), double border, and countdown
+  to auto-free.
+- **Prominent one-tap corrections.** "It's free" (`fixed`), `In use (~Nm)`
+  (`started` with the machine's `cycle_minutes`), "Broken" (`broken`), and
+  "Collected" (`collected`) live in a 2×2 grid on the sheet; "Status looks
+  wrong" (`wrong`) remains as a secondary action.
+- **Notifications.** `next_free` room + type watches fire when the resolver
+  shows ≥1 free machine of that type ("Notify me when a washer/dryer frees up
+  in this room"). `cycle_done` fires at timer end ("Your cycle is done") and
+  creates a one-shot `collect_nudge` due `COLLECT_NUDGE_MIN` (default 10) after
+  done; it is cancelled/skipped if the latest report is `collected`/`fixed`.
+  All watches are single-fire (`fired_at`). Without VAPID keys push controls
+  are hidden and the existing iOS "install to Home Screen" hint is shown.
+- **Deep links + client routing.** `/r/:roomId` opens a room; `/m/:machineId`
+  opens that machine's sheet; `/m/:machineId?action=start` opens it with the
+  Start action focused. Added `GET /api/machines/:id` for room lookup and a
+  tiny path/hash router (`apps/web/src/router.ts`); legacy `#/room/:id` links
+  still work. Production SPA fallback serves `index.html` for these paths.
+- **Adoption kit.** First visit shows a one-time onboarding room picker that
+  remembers building + room and lands on the room grid; launching `/` with a
+  saved room redirects straight to `/r/:roomId` (`/rooms` remains the picker).
+  Room page has "Invite your floor" (Web Share or clipboard copy of
+  `/r/:roomId` with a short message). `/admin/posters` (no auth) renders a
+  print-friendly room poster (QR → `/r/:roomId`) and per-machine QR sheet
+  (QR → `/m/:machineId?action=start`), clearly labelled "Only post with
+  building permission." About shows the per-device "You've helped N loads."
+  counter (localStorage, no accounts/leaderboard).
+- **Sources config.** Default `STATUS_SOURCES=report`; `simulated` stays for
+  local demos (`STATUS_SOURCES=simulated,report`). `hercules` stub kept and
+  disabled with the note "not viable via the resident app; requires a
+  vendor/NYU partnership." `.env.example` documents `STATUS_SOURCES=report`,
+  `COLLECT_GRACE_SEC`, `COLLECT_NUDGE_MIN`.
+- **Dependencies.** Added `qrcode` + `@types/qrcode` to `@spin/web` (no QR
+  library existed in the repo; the Python `qr` CLI in `tools/discovery/.venv`
+  is not a web dependency).
+
+### Tests added/updated
+
+- `packages/shared/src/resolver.test.ts`: `moves through in_use -> finishing
+  -> done_awaiting_pickup at the timer end`, `automatically becomes free after
+  the default 10-minute grace period`, `honours a custom collectGraceSec`,
+  `jumps straight to free when the grace period is zero`, `collected shortcut
+  clears done_awaiting_pickup immediately`, `an It's free (fixed) correction
+  also clears done_awaiting_pickup immediately`, `marks report-sourced
+  corrections and no-data states with the right basis`, plus updated
+  timer-grace expectations (`a started report overrides automated sources
+  through its timer and grace period`).
+- `apps/server/src/watchService.test.ts`: `waits through done_awaiting_pickup
+  and fires when the timer auto-frees after grace`, `fires at timer end
+  (done_awaiting_pickup) and schedules the collect nudge`, `skips the collect
+  nudge when someone marks the machine collected`, `fires a started-report
+  cycle_done watch at the timer end instead of waiting for free`; updated
+  `next_free` and `cycle_done` tests.
+- `apps/server/src/api.test.ts`: `honours cycleMinutes on a started report and
+  accepts the collected kind`, `looks up a machine room for deep links`, `keeps
+  simulated available as an explicit local demo source`; updated health and
+  countdown lifecycle tests.
+- `apps/server/src/env.test.ts`: `defaults to report (production
+  self-reporting)` and `COLLECT_GRACE_SEC` / `COLLECT_NUDGE_MIN` expectations.
+- `apps/web/e2e/laundry.spec.ts`: `onboarding, Start this machine countdown,
+  and It's free correction clears it`, `deep links /r/:id and
+  /m/:id?action=start resolve in the built PWA`, `all-states fixture shows
+  every state including done_awaiting_pickup with trust badges`.
+- Refreshed phone-sized (390×844) screenshots in `docs/screenshots/`:
+  `home.png`, `room.png`, `machine-sheet.png`, `room-all-states.png`, and new
+  `done-awaiting-pickup.png`.
+
+### Commits
+
+- `36a4d64` feat(shared): add done_awaiting_pickup timer lifecycle and trust basis to resolver
+- `6b31a40` feat(server): self-reporting v1 schema, report kinds, cycle nudge, and report default
+- `9766e52` feat(web): one-tap start, corrections, trust badges, deep links, and adoption kit
+- `5c181c9` test(e2e): cover start/correction flow, deep links, and done_awaiting_pickup screenshots
+- docs commit (this file + README) follows on the same branch.
+
+### Verification
+
+`npm install`, `npm run dev` (serves 400 Broome grid; API health shows
+`enabledSources: ["report"]`), `npm run build`, `npm run typecheck`,
+`npm run seed:validate`, `npm test` (49 shared + 71 server = 120 tests), and
+`npm run e2e` (3 Playwright tests, 390×844 screenshots) all pass.
+
 ## Self-audit (honest)
 
 ### Definition of done — discovery automation round
@@ -414,6 +524,65 @@ Ambiguities resolved during the build (change any of these if you disagree):
   with a custom `src/sw.ts`. Root `npm run test:discovery` prefers
   `tools/discovery/.venv/bin/python` when it exists.
 
+### Self-reporting v1 decisions
+
+- **done_awaiting_pickup is derived, not stored.** The resolver synthesizes it
+  from a timed `started` report after `estimatedEndAt` and before
+  `estimatedEndAt + collectGraceSec`; after grace it returns `free` with
+  `source: "report"`, `basis: "timer"`, `lastUpdated = grace end`. The DB
+  observation CHECK still includes the state for future sources. Grace is
+  `COLLECT_GRACE_SEC` (default 600 s; 0 jumps straight to free).
+- **Collected vs It's free.** "It's free" keeps the existing `fixed` kind;
+  "Collected" is a new `collected` report kind. Both map to `free` with
+  confidence 1 in `ReportSource` and cancel a pending collect nudge. "In use
+  (~Nm)" writes `started` with `cycleMinutes = machine.cycle_minutes`; `started`
+  reports accept an optional `cycleMinutes` (1–240) stored in
+  `reports.cycle_minutes` and used for `estimatedEndAt`.
+- **Trust basis.** `ResolvedStatus.basis` and `MachineStatusView.basis` are
+  `"timer"` for timer-driven states (including auto-free), `"report"` for
+  report/observed states, and `"none"` for `unknown`/no data. Cards render a
+  text + icon badge (`⏱ timer`, `✎ reported Nm ago`, `∅ no recent data`) in
+  addition to state text/shape/border, never color alone.
+- **Cycle presets.** Presets are the machine's `cycle_minutes` plus any of
+  30/45/60 min below it, sorted; the machine's configured cycle is the default.
+  The sheet sends the selected preset on Start, stores it with the local
+  personal countdown, and labels the correction `In use (~<machine minutes>m)`.
+- **Remembered notify toggle.** Stored per device in localStorage, default on.
+  The `cycle_done` watch is only created when push is configured and the toggle
+  is on; if push setup fails the started report still stands and the sheet
+  reports the notification error. Without VAPID keys, push controls are hidden
+  and the iOS install hint is shown.
+- **Watch semantics.** `cycle_done` fires at `done_awaiting_pickup` (timer end)
+  or `free`, then creates a `collect_nudge` watch due at timer end +
+  `COLLECT_NUDGE_MIN` (default 10 min), deduped per device+machine. A nudge is
+  marked fired without a push when the latest report is `collected`/`fixed` or
+  the machine is no longer awaiting pickup/free. All watches are single-fire
+  and claim `fired_at` before sending. Push URLs use the new deep links
+  (`/r/:roomId`, `/m/:machineId`).
+- **Deep links and routing.** Path routes `/r/:roomId`, `/m/:machineId`,
+  `/m/:machineId?action=start`, `/admin/posters`, `/rooms`, `/about` are handled
+  client-side (history pushState + popstate) while legacy `#/room/:id` and
+  `#/about` still parse. `/` with a remembered room redirects to `/r/:roomId`;
+  `/rooms` is the home/room picker and first visit shows the one-time onboarding
+  picker. `GET /api/machines/:id` resolves a machine's room for `/m/:id`.
+- **QR dependency.** No QR library was present in the JS workspaces, so
+  `qrcode` (+ `@types/qrcode` dev types) was added to `@spin/web`; QRs are
+  generated client-side as data URLs on `/admin/posters`. The page is
+  unauthenticated for v1, print-styled, and every poster/QR sheet carries
+  "Only post with building permission."
+- **Helped-loads counter.** A localStorage counter (`spin:helpedLoads`)
+  increments on each successful report from this device; About shows "You've
+  helped N loads." No accounts, sync, or leaderboard.
+- **Sources / demo.** Default is `STATUS_SOURCES=report`. E2E keeps
+  `STATUS_SOURCES=simulated,report` explicitly for deterministic mixed-state
+  screenshots; `simulated` remains a local demo option. `hercules` stays in
+  `SOURCE_NAMES` so it can be opted into, but is disabled by default and
+  documents why it is not viable via the resident app.
+- **SQLite migration approach.** Migration 002 rebuilds `observations`,
+  `reports`, and `watches` (copy → drop → rename → recreate indexes) because
+  SQLite cannot alter CHECK constraints in place; existing rows are preserved
+  and `due_at`/`cycle_minutes` default NULL.
+
 ### Discovery automation decisions
 
 - **API 33 pinned deliberately.** The AVD uses Android 13 (API 33) Google APIs
@@ -484,7 +653,7 @@ Ambiguities resolved during the build (change any of these if you disagree):
   `400-broome-laundry-w26` (UUID `X-Device-Id`) so the countdown card is
   deterministic; screenshots are captured at 390×844 after the sheet animation.
   A test-only Playwright route fixture (`stateShowcase()`) feeds a
-  deterministic all-five-states room for `room-all-states.png`.
+  deterministic all-six-states room (including `done_awaiting_pickup`) for `room-all-states.png` and `done-awaiting-pickup.png`.
 
 
 ### Safety hardening + real-data decisions
@@ -499,22 +668,21 @@ Ambiguities resolved during the build (change any of these if you disagree):
 
 ## Next 5 recommended tasks
 
-1. **Run the discovery workflow on your Mac** (emulator + `setup_emulator.sh` +
-   `capture.sh`, no payments), review `SUMMARY.md` yourself, and add any
-   corrections or skipped items under "Notes from the user" above.
-2. **Implement the real Hercules source**: fill seed `external_id`s, replace
-   the placeholder schema/status map/mapping with the captured payload, wire
-   the HTTP request + auth header + timeout, add fixture-based tests, and verify
-   `STATUS_SOURCES=hercules,report` end to end (plus token rotation needs).
-3. **Do a browser/device QA pass on the PWA**: install as PWA on iOS and
-   Android, check light/dark, countdowns, room grid, bottom sheet, tap targets,
-   About page, offline shell, and fix any visual/accessibility issues.
-4. **Make Web Push and watches production-ready**: test with real VAPID keys
-   over HTTPS on a real device, add retry/unclaim or failure handling for
-   watches, add watch rate limits/expiry/cleanup, and verify iOS Home Screen
-   push behavior.
-5. **Harden operations and seed real data**: persistent/distributed rate
-   limiting if running more than one instance, HTTPS reverse-proxy/deploy
-   setup, monitoring/alerting on source health and poll failures, DB backup and
-   retention policy, and replace the fictional seed halls with real NYU
-   buildings/rooms/machines and vendor ids.
+1. **Validate push end-to-end on real phones** with VAPID keys over HTTPS:
+   confirm `next_free`, "Your cycle is done", and "Collect your laundry" on iOS
+   Home Screen and Android, and add retry/unclaim handling plus rate limits and
+   expiry/cleanup for watches (claims currently fire once even if push fails).
+2. **Pilot in 400 Broome with building permission**: print the room poster and
+   per-machine QR sheet, verify the `?action=start` flow with a real phone
+   camera, measure report adoption, and tune `COLLECT_GRACE_SEC`,
+   `COLLECT_NUDGE_MIN`, and `REPORT_OVERRIDE_SEC` from real usage.
+3. **Harden self-report trust**: add light per-device/room soft limits on
+   `started`, let users dismiss a clearly wrong correction, show the report
+   kind/time in the sheet, and consider a "still running" extension button.
+4. **Device QA + accessibility pass on the new UI**: 390 px grid with trust
+   badges, dark mode, sheet focus/trap, share sheet behavior on iOS/Android,
+   and verify the printed poster/QR sheet on a real printer.
+5. **Operations for report-only production**: persistent/distributed rate
+   limiting if running multiple instances, HTTPS deploy with monitoring on
+   `/api/health` and report volume/no-data rooms, DB backup and retention, and
+   revisit the Hercules vendor partnership later (stub stays disabled).
